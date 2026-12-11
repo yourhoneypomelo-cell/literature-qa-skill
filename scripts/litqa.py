@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""litqa v3.1.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
+"""litqa v3.3.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
 
 Subcommands:
   prep   [--input /input] [--case ...] [--work /app/work] [--out /app/output]
          Ingest case.json + companion files under /input, validate paragraph manifest,
          split multi-part questions (a)(b)(c), run 5-radar conflict/table/errata checks,
-         build <=6400-byte reading chunks, write early skeleton result.json, print <6KB digest.
+         build <=6400-char / <=6800-byte reading chunks, write early skeleton result.json, print <6KB digest.
   read   N [M] [--work /app/work]
          Print reading chunk N (or N..M, strictly <7200 UTF-8 bytes to prevent 8KB tool pruning)
          and log read paragraphs for honest coverage reporting.
@@ -15,11 +15,11 @@ Subcommands:
          Smart-case regex search across all paragraphs; capped <7000 UTF-8 bytes; logged.
   final  [--work /app/work] [--out /app/output] [--strict]
          Merge per-question drafts (/app/work/litqa/ans_*.json), expand compact refs/@groups,
-         run fast verbatim + 5-level lossless quote grounding + ID/fuzzy auto-repair, zero-FP
-         EN/ZH numeric tracing, sub-question part checks, absence regex re-execution, dual-side
-         conflict checks, table-footnote pairing, dynamic output_contract adaptation, and
-         atomically write result.json, /app/answers.json, answers.md, evidence_check.json,
-         evidence-links.csv, and standalone verify_qa.py.
+         run fast verbatim + 5-level lossless quote grounding + ID/fuzzy auto-repair, hard
+         quote-level & paragraph-level EN/ZH numeric tracing, sub-question part checks,
+         absence regex re-execution, dual-side conflict checks, table-footnote pairing, dynamic
+         output_contract adaptation, and atomically write result.json, /app/answers.json,
+         answers.md, evidence_check.json, and evidence-links.csv.
   check  [--work /app/work] [--out /app/output] [--result ...]
          Independently verify an existing result.json against index & contract.
 """
@@ -67,7 +67,7 @@ from guardrails import (
     write_text_atomic,
 )
 
-VERSION = "3.1.0"
+VERSION = "3.3.0"
 CHUNK_CHARS = 6400
 CHUNK_BYTES = 6800
 SEG_CHARS = 5800
@@ -1519,6 +1519,7 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
     watchlist = idx.get("watchlist") or {}
     tn_links: dict[str, list[str]] = watchlist.get("table_note_links") or {}
     errata_set = set(watchlist.get("errata_pids") or [])
+    limitation_set = set(watchlist.get("limitation_pids") or [])
 
     log_path = _wpath(work_str, "read_log.json")
     log = read_json_strict(log_path) if log_path.is_file() else {"read": [], "searches": []}
@@ -1666,11 +1667,30 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
                     ]
                     if weak_q:
                         stats["numbers_quote_missing"] += len(weak_q)
-                        advisories.append(
-                            f"QUOTE {claim_id}: {', '.join(weak_q)} is in cited paragraph but absent from quote; consider adding the table row/sentence quote"
+                        problems.append(
+                            f"QUOTE {claim_id}: {', '.join(weak_q)} is in cited paragraph but absent from any quote; "
+                            f"add an evidence item whose verbatim quote contains it (e.g. exact table row or sentence)"
                         )
             if kind == "reported" and not ev_out and idx["paragraphs"]:
                 problems.append(f"NOEVIDENCE {claim_id}: reported claim has no evidence")
+            elif kind == "inferred" and not ev_out and idx["paragraphs"]:
+                is_abs = bool(
+                    re.search(
+                        r"(?:未报告|未提及|未提供|未给出|未开展|未测试|未评估|未测定|未测量|未见|无相关|"
+                        r"not\s+(?:reported|mentioned|provided|evaluated|measured|tested)|no\s+data)",
+                        text,
+                        re.I,
+                    )
+                )
+                has_nr_search = any(
+                    isinstance(nr, dict) and str(nr.get("searched") or nr.get("search") or "").strip()
+                    for nr in (d.get("not_reported") or [])
+                )
+                if not is_abs or not has_nr_search:
+                    problems.append(
+                        f"NOEVIDENCE {claim_id}: inferred claim has no evidence; attach the source paragraph(s) it derives from "
+                        f"(or document silent 0-hit absence in not_reported[] with a searched regex)"
+                    )
 
             claims_out.append(cl_obj)
             for e in ev_out:
@@ -1718,8 +1738,12 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
                         hits = [k for k, x in by.items() if x["role"] != "references" and rx.search(x["text"])]
                         rec_nr["search_hits"] = hits[:12]
                         stats["absence_checks"] += 1
-                        if hits:
-                            advisories.append(f"ABSENCE_HIT {qid}({rec_nr['part'] or '-'}): not_reported regex /{rec_nr['searched']}/ matched body {hits[:5]} — double-check before claiming absent")
+                        non_lim_hits = [h for h in hits if h not in limitation_set and h not in q_cited_pids]
+                        if non_lim_hits:
+                            advisories.append(
+                                f"ABSENCE_HIT {qid}({rec_nr['part'] or '-'}): not_reported regex /{rec_nr['searched']}/ "
+                                f"matched uncited non-limitation body {non_lim_hits[:5]} — double-check before claiming absent"
+                            )
                     except re.error:
                         rec_nr["search_hits"] = "invalid_regex"
                 not_rep_out.append(rec_nr)
@@ -1899,7 +1923,7 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
     for w in idx["warnings"]:
         uncertainties.append({"type": "material", "item": w})
 
-    artifacts = ["result.json", "answers.md", "evidence_check.json", "evidence-links.csv", "verify_qa.py"]
+    artifacts = ["result.json", "answers.md", "evidence_check.json", "evidence-links.csv"]
     verification = {
         "evidence_items": stats["evidence"],
         "verbatim": stats["verbatim"],
@@ -1982,7 +2006,6 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
     if not skeleton:
         _write_answers_md(out_dir, final_result, idx, check_obj)
         _write_evidence_csv(out_dir, csv_rows)
-        _emit_verify_qa_py(out_dir)
 
     if not quiet:
         st_str = ", ".join(f"{a['question_id']}={a['status']}" for a in answers_out)
@@ -1991,28 +2014,26 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
             f"evidence: {stats['evidence']} total ({stats['verbatim']} verbatim, "
             f"{stats['id_repaired']} id-repaired, {stats['quote_repaired']} quote-repaired, "
             f"{stats['unverified']} NOT_FOUND) | numbers: {stats['numbers_checked']} checked, "
-            f"{stats['numbers_untraced']} untraced | absence_checks: {stats['absence_checks']}"
+            f"{stats['numbers_untraced']} untraced, {stats['numbers_quote_missing']} quote-missing | "
+            f"absence_checks: {stats['absence_checks']}"
         )
         print(f"coverage: {coverage['paragraphs_read']}")
         for rep in repairs[:10]:
             print(f"REPAIRED {rep}")
-        for prob in problems[:20]:
+        for prob in problems[:25]:
             print(prob)
-        if len(problems) > 20:
-            print(f"... ({len(problems) - 20} more problems in evidence_check.json)")
-        # Surface only high-impact advisories (PAIR / ERRATUM / ABSENCE_HIT) to stdout;
-        # minor QUOTE advisories remain recorded in evidence_check.json without causing wasted turns.
-        hi_advisories = [a for a in advisories if not a.startswith("QUOTE ")]
-        for adv in hi_advisories[:6]:
+        if len(problems) > 25:
+            print(f"... ({len(problems) - 25} more problems in evidence_check.json)")
+        for adv in advisories[:6]:
             print(f"ADVISORY {adv}")
         if not problems:
-            if hi_advisories:
-                print(f"DONE ({len(hi_advisories)} note(s) above; all deliverables valid — stop unless a note indicates a real omission)")
+            if advisories:
+                print(f"DONE ({len(advisories)} note(s) above; verify if any indicates a missed table footnote or non-absent item, else stop)")
             else:
-                print("DONE — all deliverables valid & verified. STOP NOW and output a concise final summary.")
+                print("DONE — all deliverables valid & zero open problems. STOP NOW and present a brief final summary.")
         else:
             print(f"FIX {len(problems)} problem(s) above in affected ans_*.json and re-run `final` (max 2 loops)")
-        wrote_list = f"{res_path}, {out_dir / 'answers.md'}, {out_dir / 'evidence_check.json'}, {out_dir / 'evidence-links.csv'}, {out_dir / 'verify_qa.py'}"
+        wrote_list = f"{res_path}, {out_dir / 'answers.md'}, {out_dir / 'evidence_check.json'}, {out_dir / 'evidence-links.csv'}"
         if legacy_written:
             wrote_list += f", {legacy_path}"
         print(f"{_clock_line(work_str)} | wrote: {wrote_list}")

@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Plain LLM literature QA routinely produces structurally valid JSON that still fails scientific accuracy, evidence grounding, or contract checks. `benchmarks/run_ablation.py` injects 10 high-frequency failure modes and verifies that `literature-qa v3.1.0` either **catches and reports** the exact defect or **deterministically repairs** it without losing deliverables:
+Plain LLM literature QA routinely produces structurally valid JSON that still fails scientific accuracy, evidence grounding, or contract checks. `benchmarks/run_ablation.py` injects 10 high-frequency failure modes and verifies that `literature-qa v3.3.0` either **catches and reports** the exact defect or **deterministically repairs** it without losing deliverables:
 
 | Probe | Injected Fault | Expected Deterministic Behavior |
 |---|---|---|

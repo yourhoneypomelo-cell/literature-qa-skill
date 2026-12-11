@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline reproducible minimal demo for literature-qa v3.0.0 (synthetic case, not official benchmark).
+# Offline reproducible minimal demo for literature-qa v3.2.0 (synthetic case, not official benchmark).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -15,6 +15,5 @@ python3 "$ROOT/scripts/litqa.py" grep "72\\s*h|72-hour|seventy-two|industrial\\s
 cp "$HERE/ans_1.json" "$HERE/ans_2.json" "$HERE/ans_3.json" "$WORK/work/litqa/"
 python3 "$ROOT/scripts/litqa.py" final --work "$WORK/work" --out "$OUT" --strict
 python3 "$ROOT/scripts/litqa.py" check --work "$WORK/work" --out "$OUT"
-python3 "$OUT/verify_qa.py" --result "$OUT/result.json"
 
 echo "DEMO OK: $OUT/result.json verified cleanly."

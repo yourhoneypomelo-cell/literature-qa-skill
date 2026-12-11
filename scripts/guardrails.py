@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v3.1.0.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v3.3.0.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers
@@ -8,7 +8,7 @@ Provides:
   - Honest early checkpoint management with .checkpoint_sha anti-stale guard
   - Fast O(len) verbatim grounding (L1+L2) separated from full 5-level lossless quote grounding
     with double-sided numeric boundary guard & >= 0.86 fuzzy source snapping
-  - Zero-false-positive bilingual (EN + ZH) numeric token extraction & comparison
+  - Low-false-positive bilingual (EN + ZH) numeric token extraction & comparison
     (supports sentence-ending integers, multiplier/unit suffixes like 8x/2.22x/32k, and ZH counters)
   - Safe AST arithmetic evaluator (forbids eval() and exponential DoS)
 """
@@ -647,12 +647,15 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
     if best[0] < min_ratio:
         return None
     st, en = best[1], min(len(raw), best[2])
-    while st > 0 and raw[st - 1].isalnum():
+    while st > 0 and (raw[st - 1].isalnum() or (raw[st - 1] == "." and st >= 2 and raw[st - 2].isdigit())):
         st -= 1
-    while en < len(raw) and raw[en].isalnum():
+    while en < len(raw) and (raw[en].isalnum() or (raw[en] == "." and en + 1 < len(raw) and raw[en + 1].isdigit())):
         en += 1
     frag = raw[st:en].strip(" ,;")
     if not frag:
+        return None
+    # Guard: snapped span must satisfy numeric-boundary verbatim re-check in normalized source
+    if find_with_numeric_boundary(frag.lower(), tn) == -1:
         return None
     # Guard: every number explicitly written in quote must still exist in the snapped span
     q_nums = {canonical_num(n) for n in extract_raw_numbers(quote)}
@@ -679,14 +682,18 @@ def ground_quote_fast_verbatim(quote: str, source_text: str) -> dict[str, Any]:
             "quote": source_text[idx : idx + len(q)],
         }
 
-    # L2: normalized Unicode / dash / whitespace match (case-insensitive)
+    # L2: normalized Unicode / dash / whitespace match (case-insensitive, Unicode-length safe)
     s_norm_keep = normalize_text(source_text, lower=False)
     s_norm_low = s_norm_keep.lower()
     q_norm_low = normalize_text(q, lower=True)
-    if q_norm_low and len(s_norm_low) == len(s_norm_keep):
+    if q_norm_low:
         idx2 = find_with_numeric_boundary(q_norm_low, s_norm_low)
         if idx2 != -1:
-            snapped = s_norm_keep[idx2 : idx2 + len(q_norm_low)]
+            snapped = (
+                s_norm_keep[idx2 : idx2 + len(q_norm_low)]
+                if len(s_norm_low) == len(s_norm_keep)
+                else normalize_text(q, lower=False)
+            )
             return {
                 "matched": True,
                 "verified": "verbatim",

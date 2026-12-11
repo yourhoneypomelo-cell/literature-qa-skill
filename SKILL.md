@@ -1,87 +1,68 @@
 ---
 name: literature-qa
-description: "Required for every 文献智能问答 case (/input/case.json): read this SKILL.md first and execute its bundled scripts in order; do not solve by hand. Evidence-anchored scientific paper QA: answers every question and sub-question (a)(b)(c) using only supplied paragraphs with paper_id + paragraph_id + verbatim quote per claim, preserves values/units/conditions, separates measured facts, author interpretation, cited prior work and reader inference, verifies not-reported items via logged regex search, flags conflicts & arithmetic inconsistencies, and delivers result.json (+ /app/answers.json, answers.md, evidence_check.json, evidence-links.csv, verify_qa.py)."
+description: "Required for 文献智能问答 (/input/case.json): read SKILL.md first and run bundled scripts; never solve by hand. Answers all questions & sub-parts with paper_id + paragraph_id + verbatim quote, preserves values/units/conditions, separates measured/interpretation/prior-work/inference, verifies absences via regex, flags conflicts/math errors, writes result.json + answers.md + evidence_check.json + evidence-links.csv."
 license: MIT
 metadata:
-  version: "3.1.0"
+  version: "3.3.0"
   compatibility: "Python 3.9+ stdlib only (optional PyMuPDF/pdftotext for companion PDF)"
 ---
 
-# Evidence-Anchored Literature QA (`literature-qa v3.1.0`)
+# Evidence-Anchored Literature QA (`literature-qa v3.3.0`)
 
-Read once, then run the bundled script in order. **Never read `scripts/*.py`, `references/`, or `templates/` during a case run.** Never use web search, outside knowledge, subagents, or `cat` on `/input/case.json` or `/input/task.md` (`dsh` prunes >8 KB; `prep` already parses inputs & `output_contract`).
+Read once, then run bundled scripts in order. **Never read `scripts/*.py`, `references/`, or `templates/`.** No web search, outside knowledge, subagents, or `cat /input/case.json` (`dsh` prunes >8 KB; `prep` handles input & `output_contract`).
 
 ## Budget & Mount
-
-- **Limits**: 64 req, 900 s, **16,384 tok/reply incl. reasoning**. Target: **10–18 req, <= 200 s**.
-- **CLI**: `python3 /skills/*/scripts/litqa.py` (works under `/skills/literature-qa`, `/skills/weekly-skill`, etc.).
-- **One question per reply**: write `/app/work/litqa/ans_1.json`, `ans_2.json`, ... strictly one file per turn (<3k tok each; brief reasoning).
+- **Limits**: 64 req, 900 s, **16,384 tok/reply incl. reasoning**. Target: **16–28 req, <= 350 s**.
+- **CLI**: `python3 /skills/*/scripts/litqa.py` (works at `/skills/literature-qa`, `/skills/weekly-skill`, etc.).
+- **1 question/reply**: write `/app/work/litqa/ans_1.json`, `ans_2.json`, ... one/turn (<3.5k tok; brief reasoning).
 
 ## 5-Step Workflow
 
-### 1. Prepare & Index (FIRST bash call — skip `ls`/`cat`)
-```bash
-python3 /skills/*/scripts/litqa.py prep
-```
-Ingests `/input/case.json` + companion files, checks `paragraph_manifest` (`input_gap`), splits questions into `(a)(b)...`, runs 5 radars (`TABLE_NOTE_LINKS`, `ERRATA`, `LIMITATIONS`, `ORPHAN_NUMBERS`, `TABLE_SANITY`), writes early skeleton `/app/output/result.json`, and prints a `<6 KB` digest with chunk count `N`. If 0 paragraphs (`input_error`), jump to Step 4 with `"status": "input_error"`.
+### 1. Prepare & Index (FIRST call)
+`python3 /skills/*/scripts/litqa.py prep` — loads `/input/case.json` + companion files, checks `paragraph_manifest` (`input_gap`), splits `(a)(b)...`, runs 5 radars (`TABLE_NOTE_LINKS`, `ERRATA`, `LIMITATIONS`, `ORPHAN_NUMBERS`, `TABLE_SANITY`), writes early `/app/output/result.json`, prints `<6 KB` digest + chunk count `N`. If 0 paras (`input_error`), jump to Step 4 with `"status":"input_error"`.
 
-### 2. Read Body Chunks (STRICTLY ONE `read K` per bash call — NEVER chain `;`)
-```bash
-python3 /skills/*/scripts/litqa.py read 1
-```
-Each chunk is `<6.8 KB` (logged for `coverage`). **Never chain `read 1; read 2`** (combined >8 KB gets pruned). Up to 16 chunks: read ALL one by one. Over 16: read Abstract, Methods, Results/Tables, Discussion, Limitations, Conclusion, then `grep` rest.
+### 2. Read Chunks (STRICTLY ONE `read K` per bash call — NEVER chain `;`)
+`python3 /skills/*/scripts/litqa.py read 1` — each chunk `<6.8 KB` (logged for `coverage`). **Never chain `read 1; read 2`** (>8 KB pruned). <=16 chunks: read ALL sequentially. >16: read Abstract, Methods, Results/Tables, Discussion, Limitations, Conclusion, then `grep` rest.
 
-### 3. Combined Sweep, Premise & Absence Search (1–2 bash calls)
+### 3. Consistency Sweep, Premise & Absence Search (2–5 calls)
 Batch short `grep` calls (`grep 'r1' ; grep 'r2'`; NEVER batch `read`):
-- **Absence**: grep English synonyms for every "does the paper report / was X measured" sub-part.
-- **Conflicts & arithmetic**: verify every `ORPHAN_NUMBERS` / `TABLE_SANITY` alert and recompute stated derived values (drop %, ratio, F1 vs P & R). Real mismatches go in `conflicts[]`.
-- **Premises**: if a question attributes a claim to a section ("摘要中称..."), verify that section; if false, refute with verbatim quote.
-- **Full/sentence view**: `show ID` (`show ID@2` if >5,800 chars; `--sents` for `ID:1` refs).
+- **Consistency sweep (missed conflicts are costly)**: for each asked quantity, `grep` its name/symbol across Abstract/Methods/Results/Tables/Footnotes/Discussion/Conclusion; compare **value, ± spread/CI/sign, unit, sample/design count, condition, method name**. Recompute derived numbers (drop %, ratio, F1 vs P/R, row sums); log mismatches in `conflicts[]`.
+- **Absence & premises**: `grep` English synonyms for "was X reported?" parts; verify section attributions ("摘要称...") and refute false premises with quotes.
+- **Verbatim view**: `show ID` (`show ID@2` if >5,800 chars) to copy exact table rows/quotes.
 
 ### 4. Write One Draft Per Question (`/app/work/litqa/ans_1.json`, ...)
-Write **4–7 focused, high-density claims per question** (combine facts from the same condition/row; do NOT split into 12–16 micro-claims):
+Write **concise, high-SNR atomic claims** (**8–14/question**; no duplicates):
 ```json
-{
-  "question_id": "<exact id from prep>",
-  "status": "answered | partial | insufficient_evidence | input_error",
-  "answer": "<clear answer in question language organized (a)... (b)... with exact values, units, comparators, conditions & exclusions>",
-  "conditions": ["<material/hardware, dataset/split, temp/time, n, scope>"],
-  "claims": [{
-    "part": "a",
-    "text": "<checkable statement in question language; state key values/conditions explicitly>",
-    "basis": "measured | author_interpretation | cited_prior_work | reader_inference",
-    "evidence": [{"paragraph_id": "<id>", "quote": "<verbatim 5-30 words from paragraph>"}]
-  }],
-  "not_reported": [{"part": "c", "item": "<omitted item>", "searched": "<regex>"}],
-  "unanswered_parts": [{"part": "c", "text": "<open item>", "reason": "<why>"}],
-  "conflicts": [{"what": "<disagreement>", "a": {"paragraph_id": "", "quote": ""}, "b": {"paragraph_id": "", "quote": ""}, "resolution": "<value used & why>"}]
-}
+{"question_id":"<id>","status":"answered | partial | insufficient_evidence | input_error",
+ "answer":"<thorough answer in question language organized (a)...(b)... with values, units, conditions & caveats>",
+ "conditions":["<material/hardware, dataset/split, temp/time, n, scope>"],
+ "claims":[{"part":"a","text":"<checkable statement; exact terms, values & conditions>",
+   "basis":"measured | author_interpretation | cited_prior_work | reader_inference",
+   "evidence":[{"paragraph_id":"<id>","quote":"<exact 5-30 consecutive words from read/show>"}]}],
+ "not_reported":[{"part":"c","item":"<omitted item>","searched":"<regex>"}],
+ "unanswered_parts":[{"part":"c","text":"<open item>","reason":"<why>"}],
+ "conflicts":[{"what":"<disagreement>","a":{"paragraph_id":"","quote":""},"b":{"paragraph_id":"","quote":""},"resolution":"<value used & why>"}]}
 ```
-*Shortcut*: claims also accept `"refs":["P12:2","@group"]` (groups in `/app/work/litqa/source_groups.json`).
+*Shortcut*: claims accept `"refs":["P12:2","@group"]` (groups: `/app/work/litqa/source_groups.json`).
 
-### 5. Finalize & Stop (1 call, max 2 fix loops)
-```bash
-python3 /skills/*/scripts/litqa.py final
-```
-Auto-repairs minor ID/quote drift, verifies numbers/parts/regexes/conflicts/table-notes, adapts `output_contract`, and writes `/app/output/result.json`, `/app/answers.json`, `answers.md`, `evidence_check.json`, `evidence-links.csv`, `verify_qa.py`.
-- On `FAILED`/`NUMBER`/`PART`/`MISSING`: fix ONLY affected `ans_*.json` and re-run `final` (max 2 loops).
-- **When `final` prints `DONE`** (or `[CLOCK]` `t >= 720s`): **STOP IMMEDIATELY**—do NOT run `verify_qa.py`, `head`, or extra checks; return a brief summary.
+### 5. Finalize & Close All Problems (1–3 calls)
+`python3 /skills/*/scripts/litqa.py final` — verifies quotes, numbers, **`QUOTE`**, `NOEVIDENCE`, parts, regexes, conflicts, table-notes; writes `result.json`, `/app/answers.json`, `answers.md`, `evidence_check.json`, `evidence-links.csv`.
+- **Fix ALL `FAILED`/`NUMBER`/`QUOTE`/`NOEVIDENCE`/`PART`/`MISSING` lines** in `ans_*.json` (for `QUOTE`, add the verbatim row/sentence holding the missing number) and re-run `final` (max 2 loops).
+- **When `final` prints `DONE`** (0 problems) or `[CLOCK]` `t >= 720s`: stop with a brief summary.
 
 ## Correctness Rules
 
-1. **Full coverage & self-containment**: cover every `(a)(b)...` part. Put all key numbers, units, signs, ± spreads, `n`, `p`, conditions, and exclusions in `answer`/`claims[].text` (never rely on quotes alone). Repeat shared footnotes/errata in every question using them.
-2. **Numbers & math**: prefer Tables/Results over Abstract. Never compute inside `measured`; put calculations/comparisons in a separate `basis: "reader_inference"` claim showing the formula.
-3. **4-way `basis`** (`final` derives `kind` = `reported` / `inferred`):
-   - `measured`: paper's own measurements/methods/design (`reported`).
-   - `author_interpretation`: authors' mechanism/speculation/claimed advantage (`reported`; write "作者认为/推测...", keep hedges).
-   - `cited_prior_work`: prior-study result cited by authors (`reported`; write "作者引述前人研究...").
-   - `reader_inference`: your calculation, synthesis, causal critique, or absence conclusion (`inferred`).
-4. **Table↔Footnote & Errata**: cite BOTH paired paragraphs (`TABLE_NOTE_LINKS`, `ERRATA`) and state what the erratum fixes and leaves unchanged.
-5. **Status (`answered` vs `partial`)**:
-   - `answered`: ALL asked parts conclusively answered with no missing asked data and no unresolved conflict → `unanswered_parts: []` (NEVER invent unasked gaps!).
-   - `partial`: any asked part is unmeasured/missing (`not_reported` + `searched` regex, or `input_gap`), OR an unresolved discrepancy prevents a single definitive value → list exact gap/conflict in `unanswered_parts` and record both sides in `conflicts[]`.
-   - `insufficient_evidence`: no asked part is supported by the text.
-
-## Exceptions
-- **0 paras / corrupt**: `status: "input_error"`; never invent. **Missing manifest IDs**: log in `unanswered_parts`.
-- **Synthesized IDs**: cite verbatim. **Clock `t >= 720s`**: run `final` once and stop.
+1. **Direct citation & exact copy**: cover all `(a)(b)...` parts. Cite primary **Tables + Footnotes** and key **Methods** paragraphs directly; repeat shared footnotes/errata per question. Copy quotes verbatim (never retype from memory or invert terms like `protic`/`aprotic`).
+2. **Every reported number MUST be in a quote**: prefer Tables/Results over Abstract; keep exact values, units, signs, ± spreads, `n`, `p`. Every multi-digit/decimal number in a reported claim must appear verbatim in an attached `quote` (`final` blocks on `QUOTE`). Put math in `basis:"reader_inference"` with formula + source IDs.
+3. **4-way `basis` & anti-dummy-quote** (`final` derives `kind`):
+   - `measured`: strictly paper's own measurements, methods, or design (`reported`).
+   - `author_interpretation`: authors' mechanism, speculation, **stated limitation, caveat, future work**, or claimed advantage (`reported`; keep hedges).
+   - `cited_prior_work`: result attributed to another study (`reported`).
+   - `reader_inference`: calculation, synthesis, causal critique, or **search-based conclusion that X is not reported/evaluated** (`inferred`).
+   - **Never quote an unrelated paragraph**: quotes must support their claim. For absence claims, quote ONLY a paragraph about that topic (limitation/scope/method used instead); for silent 0-hit absence with no related paragraph, log in `not_reported[]` (`searched` regex) rather than padding a dummy quote.
+4. **Table↔Footnote & Errata**: cite BOTH paired IDs (`TABLE_NOTE_LINKS`, `ERRATA`); state what an erratum fixes & leaves unchanged.
+5. **Conflicts & `status` (`answered` vs `partial`)**:
+   - **Conflicts**: log BOTH sides in `conflicts[]`, state adopted value (Table/Methods), never present disputed numbers as plain fact. **Do NOT mark `partial` or add `unanswered_parts` for an internal typo/conflict when an authoritative Table/Methods value exists.**
+   - `answered`: all asked parts addressed with verified evidence ("not reported" counts for "was X reported?" asks) → `unanswered_parts: []`.
+   - `partial`: an asked value/item is unmeasured/missing (`not_reported` + `searched`), `input_gap` hides required paras, or a conflict leaves the asked value indeterminable → list EACH missing asked item separately in `unanswered_parts[]` (explicitly not evaluated vs unmentioned).
+   - `insufficient_evidence`: no asked part supported; `input_error`: 0 readable paragraphs.

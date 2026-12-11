@@ -701,7 +701,7 @@ class TestFinalVerificationAndDelivery(unittest.TestCase):
             for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
             d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            d1["claims"][0]["evidence"][0]["quote"] = "Cross-flow nanofiltration performance was measured at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0 using 1000 mg/L Na2SO4 feed solution"
+            d1["claims"][0]["evidence"][0]["quote"] = "Cross-flow nanofiltration performance was measured at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0 using 1000 mg/L Na2SO4 feed solution at a cross-flow velocity of 0.25 m/s"
             G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
             r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
             self.assertEqual(r.returncode, 0, r.stdout)
@@ -741,11 +741,11 @@ class TestFinalVerificationAndDelivery(unittest.TestCase):
             for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
             d3 = G.read_json_strict(work / "litqa" / "ans_3.json")
-            d3["not_reported"][0]["searched"] = "textile\\s+wastewater"
+            d3["not_reported"][0]["searched"] = "Na2SO4"
             G.write_json_atomic(work / "litqa" / "ans_3.json", d3)
             _run_cli(["final", "--work", str(work), "--out", str(out)])
             res = G.read_json_strict(out / "result.json")
-            self.assertIn("P7", res["answers"][2]["not_reported"][0]["search_hits"])
+            self.assertIn("P2", res["answers"][2]["not_reported"][0]["search_hits"])
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertTrue(any("ABSENCE_HIT" in a for a in chk["advisories"]))
 
@@ -777,22 +777,24 @@ class TestFinalVerificationAndDelivery(unittest.TestCase):
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertTrue(any("PAIR Q1" in a and "P5" in a for a in chk["advisories"]))
 
-    def test_60_quote_level_number_advisory_vs_paragraph_level_error(self) -> None:
+    def test_60_quote_level_number_is_hard_blocking_problem(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             _, work, out = self._prep_demo(pathlib.Path(td))
             for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
             d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            # Shorten P2 quote to omit 1000 while P2 paragraph still contains 1000 -> QUOTE advisory, 0 NUMBER error
+            # Shorten P2 quote to omit 1000 while P2 paragraph still contains 1000 -> hard QUOTE problem, 0 NUMBER error
             d1["claims"][0]["evidence"][0]["quote"] = "evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0"
             G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
-            _run_cli(["final", "--work", str(work), "--out", str(out)])
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("QUOTE Q1-C1", r.stdout)
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertEqual(chk["stats"]["numbers_untraced"], 0)
             self.assertGreaterEqual(chk["stats"]["numbers_quote_missing"], 1)
-            self.assertTrue(any("QUOTE Q1-C1" in a for a in chk["advisories"]))
+            self.assertTrue(any("QUOTE Q1-C1" in p for p in chk["problems"]))
 
-    def test_61_six_deliverables_written_atomically_and_verify_qa_passes(self) -> None:
+    def test_61_five_deliverables_written_atomically_no_stray_scripts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
             _, work, out = self._prep_demo(p)
@@ -800,17 +802,18 @@ class TestFinalVerificationAndDelivery(unittest.TestCase):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
             r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
             self.assertEqual(r.returncode, 0, r.stdout)
-            for fname in ("result.json", "answers.md", "evidence_check.json", "evidence-links.csv", "verify_qa.py"):
+            for fname in ("result.json", "answers.md", "evidence_check.json", "evidence-links.csv"):
                 self.assertTrue((out / fname).is_file(), f"missing {fname}")
+            self.assertFalse((out / "verify_qa.py").exists(), "no stray .py scripts in output dir")
             self.assertTrue((p / "answers.json").is_file(), "missing legacy answers.json")
             # Check CSV integrity and paper_id presence
             rows = list(csv.DictReader((out / "evidence-links.csv").read_text(encoding="utf-8").splitlines()))
             self.assertGreaterEqual(len(rows), 10)
             self.assertTrue(all(row["paper_id"] == "SYNTH-2026-GOPA-001" for row in rows))
-            # Execute standalone verify_qa.py
-            rv = subprocess.run([sys.executable, str(out / "verify_qa.py"), "--result", str(out / "result.json")], capture_output=True, text=True, encoding="utf-8")
-            self.assertEqual(rv.returncode, 0, rv.stdout + rv.stderr)
-            self.assertIn("errors=0", rv.stdout)
+            # Independent check subcommand passes
+            rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
+            self.assertEqual(rc.returncode, 0, rc.stdout + rc.stderr)
+            self.assertIn("errors=0", rc.stdout)
 
     def test_62_default_nonblocking_rc0_vs_strict_rc1(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -850,7 +853,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "3.1.0"', txt)
+        self.assertIn('version: "3.3.0"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
         # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
         self.assertLessEqual(len(txt.encode("utf-8")), 7000)
@@ -996,7 +999,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             self.assertIn("case.json", idx["material_files"])
             self.assertIn("supplement.md", idx["material_files"])
 
-    def test_74_final_stdout_clean_done_without_quote_advisory_noise(self) -> None:
+    def test_74_final_stdout_clean_done_with_zero_problems_and_zero_advisories(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
             inp, work, out = p / "in", p / "work", p / "out"
@@ -1006,15 +1009,47 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             _run_cli(["read", "1", "--work", str(work)])
             for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
-            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            d1["claims"][0]["evidence"][0]["quote"] = "evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0"
-            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
-            r = _run_cli(["final", "--work", str(work), "--out", str(out)])
-            self.assertEqual(r.returncode, 0)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
             self.assertIn("DONE", r.stdout)
-            self.assertNotIn("ADVISORY QUOTE", r.stdout)
             chk = G.read_json_strict(out / "evidence_check.json")
-            self.assertTrue(any("QUOTE Q1-C1" in a for a in chk["advisories"]))
+            self.assertEqual(chk["problems"], [])
+            self.assertEqual(chk["advisories"], [])
+
+    def test_76_absence_hit_ignores_limitation_only_match(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "lim-abs",
+                "paper_id": "LIM-ABS",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Results", "text": "Model achieves 92.5% accuracy on TestSet."},
+                    {"paragraph_id": "L1", "section": "Limitations", "text": "GPU power draw (Joules/token) was not measured in this study."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "准确率是多少？论文是否报告 Joules/token 能耗？"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1",
+                "status": "partial",
+                "answer": "(a) 92.5%；(b) L1 明确未测量 Joules/token。",
+                "claims": [
+                    {"part": "a", "text": "模型准确率为 92.5%。", "basis": "measured", "evidence": [{"paragraph_id": "P1", "quote": "Model achieves 92.5% accuracy on TestSet."}]},
+                    {"part": "b", "text": "原文明确未测量 GPU 功耗与 Joules/token 能耗。", "basis": "measured", "evidence": [{"paragraph_id": "L1", "quote": "GPU power draw (Joules/token) was not measured in this study."}]},
+                ],
+                "not_reported": [{"part": "b", "item": "Joules/token 能耗", "searched": "Joules/token|power draw"}],
+                "unanswered_parts": [{"part": "b", "text": "Joules/token 能耗数值", "reason": "L1 明确未测量"}],
+            })
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertEqual(chk["advisories"], [], f"unexpected limitation-only ABSENCE_HIT: {chk['advisories']}")
+            res = G.read_json_strict(out / "result.json")
+            self.assertEqual(res["answers"][0]["not_reported"][0]["search_hits"], ["L1"])
 
     def test_75_chinese_chunks_strictly_under_7600_utf8_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1036,6 +1071,88 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
                 rr = _run_cli(["read", str(ci), "--work", str(work)])
                 self.assertEqual(rr.returncode, 0)
                 self.assertLessEqual(len(rr.stdout.encode("utf-8")), 7600, f"zh chunk {ci} exceeded 7600 UTF-8 bytes")
+
+    def test_77_l2_unicode_length_changing_lower_still_verbatim(self) -> None:
+        # Turkish dotted capital I (\u0130) expands length under .lower(); L2 must still verify verbatim
+        src = "Author \u0130brahim measured thermal conductivity of 14.8 W/mK at 300 K."
+        r = G.ground_quote_fast_verbatim("thermal conductivity of 14.8 W/mK at 300 K", src)
+        self.assertTrue(r["matched"])
+        self.assertEqual(r["verified"], "verbatim")
+        self.assertIn(r["level"], ("L1_exact", "L2_norm"))
+        # Case-differing quote with \u0130 present in same paragraph hits L2 path
+        r2 = G.ground_quote_fast_verbatim("Thermal Conductivity of 14.8 W/mK at 300 K", src)
+        self.assertTrue(r2["matched"])
+        self.assertEqual(r2["verified"], "verbatim")
+        self.assertEqual(r2["level"], "L2_norm")
+
+    def test_78_fuzzy_snap_preserves_decimal_boundary_and_rechecks_verbatim(self) -> None:
+        src = "The catalytic efficiency reached 92.4% at 60 min under visible-light irradiation."
+        r = G.ground_quote_in_paragraph("catalytic efficiency reache 92.4% at 60 min under visible-light", src)
+        self.assertTrue(r["matched"])
+        self.assertEqual(r["level"], "L5_fuzzy")
+        # Snapped quote must re-verify cleanly as verbatim L1/L2
+        rechk = G.ground_quote_fast_verbatim(r["quote"], src)
+        self.assertTrue(rechk["matched"], f"snapped quote failed verbatim re-check: {r['quote']!r}")
+
+    def test_79_absence_hit_ignores_already_cited_body_paragraph(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "cited-abs",
+                "paper_id": "CITED-ABS",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Results", "text": "Model accuracy is 91.2% on benchmark A."},
+                    {"paragraph_id": "P2", "section": "Methods", "text": "Elevated-temperature testing at 400 C was outside scope and not performed."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "准确率是多少？400 C 下表现如何？"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1",
+                "status": "partial",
+                "answer": "(a) 91.2%；(b) P2 说明 400 C 未测试。",
+                "claims": [
+                    {"part": "a", "text": "模型准确率为 91.2%。", "basis": "measured", "evidence": [{"paragraph_id": "P1", "quote": "Model accuracy is 91.2% on benchmark A."}]},
+                    {"part": "b", "text": "方法段说明 400 C 高温测试超出范围未开展。", "basis": "author_interpretation", "evidence": [{"paragraph_id": "P2", "quote": "Elevated-temperature testing at 400 C was outside scope and not performed."}]},
+                ],
+                "not_reported": [{"part": "b", "item": "400 C 测试数据", "searched": "400 C|elevated-temperature"}],
+                "unanswered_parts": [{"part": "b", "text": "400 C 性能数值", "reason": "P2 明确未开展"}],
+            })
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertEqual(chk["advisories"], [], f"already-cited body paragraph triggered ABSENCE_HIT: {chk['advisories']}")
+
+    def test_80_inferred_calculation_without_evidence_blocked_by_noevidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "inf-noev",
+                "paper_id": "INF-NOEV",
+                "paragraphs": [{"paragraph_id": "P1", "section": "Results", "text": "Baseline is 40.0 ms and new method is 18.0 ms."}],
+                "questions": [{"question_id": "Q1", "question": "计算延迟降幅？"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1",
+                "status": "answered",
+                "answer": "延迟降低 55.0%。",
+                "claims": [
+                    {"part": "a", "text": "经计算延迟降低 55.0%（22.0/40.0）。", "basis": "reader_inference", "evidence": []},
+                ],
+            })
+            r = _run_cli(["final", "--work", str(work), "--out", str(out)])
+            self.assertEqual(r.returncode, 0)
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertTrue(any("NOEVIDENCE Q1-C1" in pr for pr in chk["problems"]), chk["problems"])
 
 
 if __name__ == "__main__":
