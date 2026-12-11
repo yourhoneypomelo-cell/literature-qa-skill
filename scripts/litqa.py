@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""litqa v3.0.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
+"""litqa v3.1.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
 
 Subcommands:
   prep   [--input /input] [--case ...] [--work /app/work] [--out /app/output]
          Ingest case.json + companion files under /input, validate paragraph manifest,
          split multi-part questions (a)(b)(c), run 5-radar conflict/table/errata checks,
-         build <=5800-char reading chunks, write early skeleton result.json, print <6KB digest.
+         build <=6400-byte reading chunks, write early skeleton result.json, print <6KB digest.
   read   N [M] [--work /app/work]
-         Print reading chunk N (or N..M, strictly <7200 chars to prevent 8KB tool pruning)
+         Print reading chunk N (or N..M, strictly <7200 UTF-8 bytes to prevent 8KB tool pruning)
          and log read paragraphs for honest coverage reporting.
   show   ID[@seg] [ID2 ...] [--sents] [--work /app/work]
          Print full paragraph(s) (with optional sentence indices for compact refs); logged.
   grep   REGEX [--max K] [--work /app/work]
-         Smart-case regex search across all paragraphs; capped <6800 chars; logged.
+         Smart-case regex search across all paragraphs; capped <7000 UTF-8 bytes; logged.
   final  [--work /app/work] [--out /app/output] [--strict]
          Merge per-question drafts (/app/work/litqa/ans_*.json), expand compact refs/@groups,
-         run 5-level lossless quote grounding + ID/fuzzy auto-repair, zero-FP EN/ZH numeric
-         tracing, sub-question part checks, absence regex re-execution, dual-side conflict
-         checks, table-footnote pairing, dynamic output_contract adaptation, and atomically
-         write result.json, /app/answers.json, answers.md, evidence_check.json,
+         run fast verbatim + 5-level lossless quote grounding + ID/fuzzy auto-repair, zero-FP
+         EN/ZH numeric tracing, sub-question part checks, absence regex re-execution, dual-side
+         conflict checks, table-footnote pairing, dynamic output_contract adaptation, and
+         atomically write result.json, /app/answers.json, answers.md, evidence_check.json,
          evidence-links.csv, and standalone verify_qa.py.
   check  [--work /app/work] [--out /app/output] [--result ...]
          Independently verify an existing result.json against index & contract.
@@ -53,6 +53,7 @@ from guardrails import (
     extract_claim_numbers_zero_fp,
     extract_companion_text,
     extract_raw_numbers,
+    ground_quote_fast_verbatim,
     ground_quote_in_paragraph,
     load_json_or_jsonl,
     normalize_text,
@@ -66,10 +67,12 @@ from guardrails import (
     write_text_atomic,
 )
 
-VERSION = "3.0.0"
-CHUNK_CHARS = 5800
+VERSION = "3.1.0"
+CHUNK_CHARS = 6400
+CHUNK_BYTES = 6800
 SEG_CHARS = 5800
 STDOUT_SAFE_CAP = 7000
+STDOUT_SAFE_BYTES = 7200
 BUDGET_SECONDS = 900
 
 ID_KEYS = ("paragraph_id", "para_id", "pid", "block_id", "anchor", "table_id", "figure_id", "caption_id", "footnote_id", "erratum_id", "id", "uid", "key")
@@ -135,11 +138,20 @@ _CAPTION_PREFIX_RE = re.compile(
 
 # High-risk watchlist regexes
 _TABLE_ID_RE = re.compile(r"\b(?:Table|Tab\.?)\s*(S?\d+[A-Za-z]?)\b", re.I)
+_TABLE_NOTE_EXPLICIT_RE = re.compile(
+    r"(?:\b(?:table\s*notes?|footnotes?|note\s*:|notes\s*:|abbreviations?\s*:|"
+    r"unless\s+otherwise\s+stated|superscript|asterisk)\b|\*\s*p\s*<|†|‡|表注|注[:：])",
+    re.I,
+)
 _TABLE_NOTE_CUE_RE = re.compile(
-    r"(?:\b(?:table\s*note|footnote|note\s*:|notes\s*:|abbreviations?\s*:|values?\s+are\s+mean|"
+    r"(?:\b(?:table\s*notes?|footnotes?|note\s*:|notes\s*:|abbreviations?\s*:|values?\s+are\s+mean|"
     r"data\s+are\s+(?:presented|expressed)|mean\s*[±+-]\s*(?:sd|sem)|error\s+bars?|n\s*=\s*\d+|"
     r"measured\s+at|determined\s+at|normalized\s+to|converted\s+using|unless\s+otherwise\s+stated|"
-    r"superscript|asterisk|\*\s*p\s*<|†|‡)\b|表注|注[:：])",
+    r"superscript|asterisk)\b|\*\s*p\s*<|†|‡|表注|注[:：])",
+    re.I,
+)
+_NARRATIVE_LEAD_RE = re.compile(
+    r"^\s*(?:In\s+(?:this|Section|Table|Fig)|As\s+shown|We\s+|Our\s+|To\s+|Figure\s+|Fig\.\s+|Across\s+|Compared\s+|Latency\s+|Evaluation\s+|Experiments?\s+)",
     re.I,
 )
 _ERRATA_CUE_RE = re.compile(
@@ -147,6 +159,11 @@ _ERRATA_CUE_RE = re.compile(
     r"addendum|revised\s+(?:value|table|entry)|misprint(?:ed)?|typographical\s+error|"
     r"originally\s+(?:printed|reported|stated)\s+as|should\s+read|corrected\s+(?:from|to)|"
     r"supersedes|instead\s+of\s+the\s+printed)\b|勘误|更正|勘正)",
+    re.I,
+)
+_ERRATA_FALSE_CUE_RE = re.compile(
+    r"\b(?:retraction\s+notices?|errat(?:um|a)\s+(?:and|or)\s+retraction(?:\s+notices?)?|retracted\s+(?:papers?|articles?|records?))"
+    r"\s+(?:were|are)\s+(?:removed|excluded|filtered|discarded|dropped)\b",
     re.I,
 )
 _LIMIT_CUE_RE = re.compile(
@@ -303,15 +320,21 @@ def _split_question_parts(q_text: str) -> list[dict[str, str]]:
     s = str(q_text or "").strip()
     if not s:
         return [{"part": "a", "text": ""}]
-    # Explicit numbered subparts like (1)...(2)... or ①...②... or （一）...（二）...
-    enum_split = re.split(r"(?=(?:[\(（]\d+[\)）]|[①②③④⑤⑥⑦⑧⑨⑩]))", s)
-    enum_pieces = [p.strip() for p in enum_split if p and p.strip()]
-    if len(enum_pieces) >= 2 and all(len(re.sub(r"\W", "", p)) >= 4 for p in enum_pieces[1:]):
-        # Merge leading preamble if first piece has no question punctuation and is very short
-        if len(enum_pieces) >= 3 and not re.search(r"[？?；;。]", enum_pieces[0]) and len(enum_pieces[0]) < 35:
-            enum_pieces[1] = enum_pieces[0] + " " + enum_pieces[1]
-            enum_pieces = enum_pieces[1:]
-        return [{"part": chr(97 + i), "text": t} for i, t in enumerate(enum_pieces)]
+    # Explicit numbered subparts like (1)...(2)... or ①...②... (never match 4-digit years like (2023))
+    circ_map = {"①": "1", "②": "2", "③": "3", "④": "4", "⑤": "5", "⑥": "6", "⑦": "7", "⑧": "8", "⑨": "9", "⑩": "10"}
+    enum_hits = [
+        (m.group(1) or circ_map[m.group(2)])
+        for m in re.finditer(r"[\(（]([1-9])[\)）]|([①②③④⑤⑥⑦⑧⑨⑩])", s)
+    ]
+    if len(enum_hits) >= 2 and "1" in enum_hits and "2" in enum_hits:
+        enum_split = re.split(r"(?=(?:[\(（][1-9][\)）]|[①②③④⑤⑥⑦⑧⑨⑩]))", s)
+        enum_pieces = [p.strip() for p in enum_split if p and p.strip()]
+        if len(enum_pieces) >= 2 and all(len(re.sub(r"\W", "", p)) >= 4 for p in enum_pieces[1:]):
+            # Merge leading preamble if first piece has no question punctuation and is very short
+            if len(enum_pieces) >= 3 and not re.search(r"[？?；;。]", enum_pieces[0]) and len(enum_pieces[0]) < 35:
+                enum_pieces[1] = enum_pieces[0] + " " + enum_pieces[1]
+                enum_pieces = enum_pieces[1:]
+            return [{"part": chr(97 + i), "text": t} for i, t in enumerate(enum_pieces)]
 
     pieces = [p.strip() for p in re.split(r"(?<=[？?；;])\s*", s) if p and p.strip()]
     merged: list[str] = []
@@ -639,33 +662,53 @@ def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
                 tables.setdefault(m.group(1).lower(), pid)
         if is_fig:
             fig_pids.append(pid)
-        if u["role"] == "errata" or _ERRATA_CUE_RE.search(txt):
+        errata_clean = _ERRATA_FALSE_CUE_RE.sub(" ", txt)
+        if u["role"] == "errata" or _ERRATA_CUE_RE.search(errata_clean):
             errata_pids.append(pid)
         if u["role"] == "limitations" or _LIMIT_CUE_RE.search(txt):
             limitation_pids.append(pid)
 
-    # Strictly scoped Table N <-> Footnote/Note pairing (prevents cross-bleed across distinct tables)
+    # Strictly scoped Table N <-> Footnote/Note pairing (prevents cross-bleed & narrative false links)
     for idx, u in enumerate(paras):
         if u["role"] == "references":
             continue
         pid = u["id"]
         txt = u["text"]
+        kind_u = (u.get("kind") or "").lower()
+        sec_u = (u.get("section") or "").lower()
+        is_note_meta = (kind_u in ("footnote", "note")) or ("footnote" in sec_u) or ("note" in sec_u)
         if pid in table_pids:
-            # Check immediately following 1-2 paragraphs if they are table notes with no new Table M header
+            # Check immediately following paragraph(s) only when they look like notes/footnotes, not narrative prose
             own_m = _TABLE_ID_RE.search(txt[:200])
             own_num = own_m.group(1).lower() if own_m else None
-            for nxt in paras[idx + 1 : idx + 3]:
+            for offset, nxt in enumerate(paras[idx + 1 : idx + 3]):
                 if nxt["role"] == "references" or nxt["id"] in table_pids:
                     break
-                nxt_m = _TABLE_ID_RE.search(nxt["text"][:160])
+                nxt_txt = nxt["text"]
+                nxt_kind = (nxt.get("kind") or "").lower()
+                nxt_sec = (nxt.get("section") or "").lower()
+                nxt_meta = (nxt_kind in ("footnote", "note")) or ("footnote" in nxt_sec) or ("note" in nxt_sec)
+                nxt_m = _TABLE_ID_RE.search(nxt_txt[:160])
                 nxt_num = nxt_m.group(1).lower() if nxt_m else None
                 if nxt_num and own_num and nxt_num != own_num:
-                    continue
-                if _TABLE_NOTE_CUE_RE.search(nxt["text"]) or (nxt_num and own_num and nxt_num == own_num and ("note" in (nxt.get("kind") or "") or "footnote" in (nxt.get("section") or "").lower())):
+                    break
+                is_adj_note = (
+                    nxt_meta
+                    or bool(_TABLE_NOTE_EXPLICIT_RE.search(nxt_txt))
+                    or (
+                        offset == 0
+                        and len(nxt_txt) < 900
+                        and not _NARRATIVE_LEAD_RE.match(nxt_txt)
+                        and bool(_TABLE_NOTE_CUE_RE.search(nxt_txt))
+                    )
+                )
+                if is_adj_note:
                     table_note_links.setdefault(pid, [])
                     if nxt["id"] not in table_note_links[pid]:
                         table_note_links[pid].append(nxt["id"])
-        elif _TABLE_NOTE_CUE_RE.search(txt) or (u.get("kind") in ("footnote", "note")):
+                else:
+                    break
+        elif is_note_meta or _TABLE_NOTE_EXPLICIT_RE.search(txt[:260]):
             ref_m = _TABLE_ID_RE.search(txt[:220])
             if ref_m and ref_m.group(1).lower() in tables:
                 tpid = tables[ref_m.group(1).lower()]
@@ -909,21 +952,34 @@ def cmd_prep(args: list[str]) -> int:
         or "unknown"
     )
 
-    # Build <=5800-char reading chunks (references excluded from sequential reading)
+    # Build <=CHUNK_CHARS / <=CHUNK_BYTES reading chunks (references excluded from sequential reading)
     body = [u for u in paras if u["role"] != "references"]
     refs = [u for u in paras if u["role"] == "references"]
     chunks: list[list[str]] = []
     cur_chunk: list[str] = []
-    cur_size = 0
+    cur_chars = 0
+    cur_bytes = 0
     for u in body:
         formatted = _fmt_unit(u)
-        if cur_chunk and cur_size + len(formatted) > CHUNK_CHARS:
+        f_chars = len(formatted)
+        f_bytes = len(formatted.encode("utf-8"))
+        if cur_chunk and (cur_chars + f_chars > CHUNK_CHARS or cur_bytes + f_bytes > CHUNK_BYTES):
             chunks.append(cur_chunk)
-            cur_chunk, cur_size = [], 0
+            cur_chunk, cur_chars, cur_bytes = [], 0, 0
         cur_chunk.append(u["id"])
-        cur_size += len(formatted)
+        cur_chars += f_chars
+        cur_bytes += f_bytes
     if cur_chunk:
         chunks.append(cur_chunk)
+
+    mat_files: list[str] = []
+    if case_path and inline_ids_pre:
+        mat_files.append(case_path.name)
+    for lf in loaded_files:
+        if lf not in mat_files:
+            mat_files.append(lf)
+    if not mat_files and case_path:
+        mat_files.append(case_path.name)
 
     watchlist = _detect_watchlist(paras)
     index: dict[str, Any] = {
@@ -939,7 +995,7 @@ def cmd_prep(args: list[str]) -> int:
         "chunks": chunks,
         "warnings": warnings,
         "unreadable_files": unreadable_files,
-        "material_files": loaded_files or ([case_path.name] if case_path else []),
+        "material_files": mat_files,
         "manifest_ids": manifest,
         "missing_ids": missing_manifest,
         "output_contract": case_obj.get("output_contract") if isinstance(case_obj.get("output_contract"), dict) else {},
@@ -1018,13 +1074,18 @@ def cmd_prep(args: list[str]) -> int:
             lines.append("  " + item)
 
     n_chunks = len(chunks)
-    lines.append(f"\nREADING PLAN: {n_chunks} chunks (<= {CHUNK_CHARS} chars each, refs excluded). Run `read 1` .. `read {n_chunks}` (1 chunk per call).")
+    lines.append(f"\nREADING PLAN: {n_chunks} chunks (<= {CHUNK_CHARS} chars each, refs excluded). Run strictly ONE `read K` per bash call (NEVER chain `read 1; read 2` with `;` or `&&`, or >8KB output gets pruned!).")
     lines.append(f"SKELETON: {out / 'result.json'} written (status=partial until `final`).")
     lines.append(_clock_line(work_str))
 
     digest_text = "\n".join(lines)
-    if len(digest_text) > STDOUT_SAFE_CAP:
-        digest_text = digest_text[: STDOUT_SAFE_CAP - 120] + "\n...(digest trimmed for 8KB safety; full index in /app/work/litqa/index.json)\n" + _clock_line(work_str)
+    if len(digest_text) > STDOUT_SAFE_CAP or len(digest_text.encode("utf-8")) > STDOUT_SAFE_BYTES:
+        tail_note = "\n...(digest trimmed for 8KB safety; full index in /app/work/litqa/index.json)\n" + _clock_line(work_str)
+        max_b = STDOUT_SAFE_BYTES - len(tail_note.encode("utf-8"))
+        clipped = digest_text[: STDOUT_SAFE_CAP - 120]
+        while len(clipped.encode("utf-8")) > max_b and len(clipped) > 200:
+            clipped = clipped[:-120]
+        digest_text = clipped + tail_note
     print(digest_text)
     return 0
 
@@ -1052,6 +1113,7 @@ def cmd_read(args: list[str]) -> int:
     out_parts: list[str] = []
     read_ids: list[str] = []
     total_len = 0
+    total_bytes = 0
 
     for c in range(a, b + 1):
         if c < 1 or c > len(chunks):
@@ -1067,11 +1129,13 @@ def cmd_read(args: list[str]) -> int:
             part.append(_fmt_unit(u).rstrip())
             c_ids.append(pid)
         block = "\n".join(part)
-        if out_parts and total_len + len(block) > STDOUT_SAFE_CAP:
+        b_bytes = len(block.encode("utf-8"))
+        if out_parts and (total_len + len(block) > STDOUT_SAFE_CAP or total_bytes + b_bytes > STDOUT_SAFE_BYTES):
             out_parts.append(f"(stopped before chunk {c} to stay under 8KB tool limit; read chunk {c} next)")
             break
         out_parts.append(block)
         total_len += len(block)
+        total_bytes += b_bytes
         read_ids.extend(c_ids)
 
     _log_activity(work_str, ids=read_ids)
@@ -1309,19 +1373,19 @@ def _ground_across_corpus(
 
     rec: dict[str, Any] = {"paper_id": paper_id, "paragraph_id": pid, "quote": quote}
 
-    # Step 1: exact / normalized match in cited paragraph
+    # Step 1: fast O(len) exact / normalized match in cited paragraph (zero fuzzy loops)
     if pid in by:
-        res = ground_quote_in_paragraph(quote, by[pid]["text"])
-        if res["matched"] and res["verified"] == "verbatim":
+        res = ground_quote_fast_verbatim(quote, by[pid]["text"])
+        if res["matched"]:
             rec.update(quote=res["quote"], verified="verbatim", match_level=res["level"], section=by[pid].get("section"))
             return rec, None
 
-    # Step 2: check if exact / normalized quote lives in a different paragraph (ID repair!)
+    # Step 2: fast O(len) scan across corpus for wrong paragraph_id (NEVER run L5 fuzzy across corpus!)
     for other_pid, u in by.items():
         if other_pid == pid:
             continue
-        res_other = ground_quote_in_paragraph(quote, u["text"])
-        if res_other["matched"] and res_other["verified"] == "verbatim":
+        res_other = ground_quote_fast_verbatim(quote, u["text"])
+        if res_other["matched"]:
             rec.update(
                 paragraph_id=other_pid,
                 quote=res_other["quote"],
@@ -1331,7 +1395,7 @@ def _ground_across_corpus(
             )
             return rec, f"quote found in {other_pid} (not {orig_pid or '(none)'}); paragraph_id repaired"
 
-    # Step 3: JATS / ellipsis / >=0.86 fuzzy snap in cited paragraph
+    # Step 3: JATS / ellipsis / >=0.86 fuzzy snap ONLY ONCE on cited paragraph
     if pid in by:
         res_f = ground_quote_in_paragraph(quote, by[pid]["text"])
         if res_f["matched"]:
@@ -1936,10 +2000,16 @@ def _finalize(work_str: str, out_str: str, *, skeleton: bool, quiet: bool, stric
             print(prob)
         if len(problems) > 20:
             print(f"... ({len(problems) - 20} more problems in evidence_check.json)")
-        for adv in advisories[:10]:
+        # Surface only high-impact advisories (PAIR / ERRATUM / ABSENCE_HIT) to stdout;
+        # minor QUOTE advisories remain recorded in evidence_check.json without causing wasted turns.
+        hi_advisories = [a for a in advisories if not a.startswith("QUOTE ")]
+        for adv in hi_advisories[:6]:
             print(f"ADVISORY {adv}")
         if not problems:
-            print("DONE" + ("" if not advisories else f" ({len(advisories)} optional advisory item(s) above)"))
+            if hi_advisories:
+                print(f"DONE ({len(hi_advisories)} note(s) above; all deliverables valid — stop unless a note indicates a real omission)")
+            else:
+                print("DONE — all deliverables valid & verified. STOP NOW and output a concise final summary.")
         else:
             print(f"FIX {len(problems)} problem(s) above in affected ans_*.json and re-run `final` (max 2 loops)")
         wrote_list = f"{res_path}, {out_dir / 'answers.md'}, {out_dir / 'evidence_check.json'}, {out_dir / 'evidence-links.csv'}, {out_dir / 'verify_qa.py'}"

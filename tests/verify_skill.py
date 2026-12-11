@@ -850,9 +850,10 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "3.0.0"', txt)
+        self.assertIn('version: "3.1.0"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
-        self.assertLess(len(txt.encode("utf-8")), 12288)
+        # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
+        self.assertLessEqual(len(txt.encode("utf-8")), 7000)
 
     def test_66_github_url_txt_valid_public_https(self) -> None:
         url = (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").strip().splitlines()[0]
@@ -889,6 +890,152 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
             self.assertEqual(rc.returncode, 1)
             self.assertIn("CHECK FAIL", rc.stdout)
+
+    def test_69_multiplier_unit_sentence_end_and_zh_counter_zero_fp(self) -> None:
+        src = "FlexKV (8x) achieves 2.22x speedup at 32k context and 4.1 ms/doc at batch size 8."
+        bank = G.source_number_bank(src)
+        for expected in ("8", "2.22", "32", "4.1"):
+            self.assertIn(expected, bank)
+        claim_ok = "在 32k 上下文下对比了 3 种方案，FlexKV (8×) 在 batch size 8 下实现 2.22 倍加速（4.1 ms/doc）。"
+        nums_ok = G.extract_claim_numbers_zero_fp(claim_ok)
+        self.assertNotIn("3", nums_ok)
+        for n in nums_ok:
+            self.assertTrue(G.claim_number_matches_bank(n, claim_ok, bank), f"false positive on {n}")
+        # Genuine hallucination (16x) MUST still be caught
+        claim_bad = "FlexKV (16×) 在 batch size 8 下实现 2.22 倍加速。"
+        nums_bad = G.extract_claim_numbers_zero_fp(claim_bad)
+        self.assertIn("16", nums_bad)
+        self.assertFalse(G.claim_number_matches_bank("16", claim_bad, bank))
+
+    def test_70_60kb_paper_five_fuzzy_quotes_final_fast(self) -> None:
+        import time
+
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            paras = []
+            for i in range(1, 51):
+                paras.append({
+                    "paragraph_id": f"P{i:02d}",
+                    "section": "Results",
+                    "text": (
+                        f"Paragraph {i:02d} reports crystalline sample S-{i} measured at {100 + i}.5 K under vacuum "
+                        + "with repeatable synchrotron X-ray diffraction characterization across independent batches. " * 10
+                    ),
+                })
+            case = {
+                "case_id": "perf-60kb",
+                "paper_id": "PERF-60KB",
+                "paragraphs": paras,
+                "questions": [{"question_id": "Q1", "question": "报告关键实测温度？"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            # 5 slightly drifted quotes requiring L5 fuzzy snap on 50-paragraph 60 KB paper
+            claims = []
+            for idx_p in (5, 15, 25, 35, 45):
+                claims.append({
+                    "part": "a",
+                    "text": f"样本 S-{idx_p} 实测温度为 {100 + idx_p}.5 K。",
+                    "basis": "measured",
+                    "evidence": [{
+                        "paragraph_id": f"P{idx_p:02d}",
+                        "quote": f"Paragraph {idx_p:02d} report crystalline sample S-{idx_p} measured at {100 + idx_p}.5 K under vacum",
+                    }],
+                })
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered", "answer": "已汇报 5 个样本温度。", "claims": claims,
+            })
+            t0 = time.monotonic()
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            dt = time.monotonic() - t0
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertLess(dt, 3.0, f"final on 60 KB w/ 5 fuzzy quotes too slow: {dt:.2f}s")
+
+    def test_71_subquestion_splitter_ignores_citation_years(self) -> None:
+        parts = L._split_question_parts(
+            "论文如何对比 Chen et al. (2023) 与 Alvarez et al. (2024) 的基线；论文是否报告墙插功耗？"
+        )
+        self.assertEqual(len(parts), 2)
+        self.assertIn("Chen et al. (2023)", parts[0]["text"])
+        self.assertIn("Alvarez et al. (2024)", parts[0]["text"])
+        self.assertIn("墙插功耗", parts[1]["text"])
+
+    def test_72_watchlist_excludes_narrative_table_links_and_retraction_boilerplate(self) -> None:
+        paras = [
+            {"id": "P10", "section": "Methods", "role": "methods", "kind": "paragraph",
+             "text": "During corpus filtering, errata and retraction notices were removed before annotation."},
+            {"id": "P20", "section": "Results", "role": "results", "kind": "paragraph",
+             "text": "As shown in Table 1, our model outperforms baselines across three runs (n = 3)."},
+            {"id": "P23", "section": "Results", "role": "results", "kind": "table",
+             "text": "Table 1. Benchmark summary.\nModel | F1\nOurs | 0.872"},
+            {"id": "P24", "section": "Results", "role": "results", "kind": "footnote",
+             "text": "Table 1 note: Values are mean ± SD across n = 3 seeds."},
+        ]
+        wl = L._detect_watchlist(paras)
+        self.assertEqual(wl["errata_pids"], [])
+        self.assertEqual(wl["table_note_links"].get("P23"), ["P24"])
+
+    def test_73_material_files_includes_both_case_json_and_companion(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "dual-mat",
+                "paper_id": "DUAL-MAT",
+                "paragraph_manifest": ["P1", "S1"],
+                "paragraphs": [{"paragraph_id": "P1", "section": "Abstract", "text": "Main text 12.5 MPa."}],
+                "questions": [{"question_id": "Q1", "question": "报告强度？"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            G.write_text_atomic(inp / "supplement.md", "[S1] Companion note 14.0 MPa.\n")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            idx = G.read_json_strict(work / "litqa" / "index.json")
+            self.assertIn("case.json", idx["material_files"])
+            self.assertIn("supplement.md", idx["material_files"])
+
+    def test_74_final_stdout_clean_done_without_quote_advisory_noise(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["claims"][0]["evidence"][0]["quote"] = "evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0"
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out)])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("DONE", r.stdout)
+            self.assertNotIn("ADVISORY QUOTE", r.stdout)
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertTrue(any("QUOTE Q1-C1" in a for a in chk["advisories"]))
+
+    def test_75_chinese_chunks_strictly_under_7600_utf8_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            paras = [
+                {"paragraph_id": f"P{i:02d}", "section": "实验结果",
+                 "text": f"段落{i}：在高温高压水热条件下合成催化剂样品并测试降解效率与动力学常数。" * 20}
+                for i in range(1, 21)
+            ]
+            G.write_json_atomic(inp / "case.json", {
+                "case_id": "zh-bytes", "paper_id": "ZH-BYTES",
+                "paragraphs": paras, "questions": [{"question_id": "Q1", "question": "总结结果？"}],
+            })
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            idx = G.read_json_strict(work / "litqa" / "index.json")
+            for ci in range(1, len(idx["chunks"]) + 1):
+                rr = _run_cli(["read", str(ci), "--work", str(work)])
+                self.assertEqual(rr.returncode, 0)
+                self.assertLessEqual(len(rr.stdout.encode("utf-8")), 7600, f"zh chunk {ci} exceeded 7600 UTF-8 bytes")
 
 
 if __name__ == "__main__":

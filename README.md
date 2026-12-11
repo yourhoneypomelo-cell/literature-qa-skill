@@ -1,19 +1,19 @@
-# `literature-qa` v3.0.0 — Evidence-Anchored Scientific Literature QA Skill
+# `literature-qa` v3.1.0 — Evidence-Anchored Scientific Literature QA Skill
 
 A zero-dependency, offline-safe Agent Skill (`Python 3.9+` stdlib only) for answering multi-part scientific questions over paragraph-numbered research papers with machine-verified verbatim quotes, condition preservation, 4-tier epistemic stratification, conflict detection, and tamper-proof read coverage.
 
-- **Version**: `3.0.0`
-- **Target users**: Researchers, literature-review workflows, and autonomous coding/reading agents operating under strict token/step/time budgets (`64 req / 900 s / 16,384 tok / 8 KB tool-output pruning`).
+- **Version**: `3.1.0`
+- **Target users**: Researchers, literature-review workflows, and autonomous coding/reading agents operating under strict token/step/time budgets (`64 req / 900 s / 16,384 tok / 8,192-byte tool-output pruning`).
 - **Public repository**: `https://github.com/yourhoneypomelo-cell/literature-qa-skill`
 
 ## 1. Key Capabilities & Mechanism
 
-| Pain Point in Plain LLM QA | `literature-qa v3.0.0` Mechanism |
+| Pain Point in Plain LLM QA | `literature-qa v3.1.0` Mechanism |
 |---|---|
-| Long papers truncated by 8 KB tool-output pruners | `prep` prints `< 6 KB` digest; `read 1..N` streams `<= 5,800`-char chunks (`< 7.2 KB` total) and logs exact paragraph coverage |
-| Single-turn 16,384-token truncation crash | Per-question draft files (`/app/work/litqa/ans_*.json`, one per reply) + optional compact `refs` (`P12:2`, `@group`) |
-| Subtle internal & arithmetic contradictions | 5-radar `prep` watchlist: Abstract/Conclusion orphan numbers, Table `Precision/Recall/F1` sanity, Table↔Footnote links, Errata, Limitations |
-| Hallucinated/shifted quotes & numeric drift | 5-level lossless quote grounding with double-sided numeric boundary guard (`50 uL` rejected inside `150 uL`), cross-paragraph ID auto-repair, `>= 0.86` source snapping, and zero-FP EN/ZH numeric tracing |
+| `SKILL.md` or long papers truncated by 8,192-byte pruners | `SKILL.md` strictly `<= 7.0 KB` UTF-8 (zero Step-1 pruning); `prep` prints `< 6 KB` digest; `read 1..N` streams `<= 6.8 KB` UTF-8 byte-capped chunks and logs exact paragraph coverage |
+| Single-turn 16,384-token truncation crash | Per-question draft files (`/app/work/litqa/ans_*.json`, one per reply, 4–7 focused claims) + optional compact `refs` (`P12:2`, `@group`) |
+| Subtle internal & arithmetic contradictions | 5-radar `prep` watchlist: Abstract/Conclusion orphan numbers, Table `Precision/Recall/F1` sanity, strictly scoped Table↔Footnote links, Errata, Limitations |
+| Hallucinated/shifted quotes & numeric drift | Fast `O(len)` cross-corpus verbatim ID auto-repair (`< 0.15 s` on 60 KB papers) + 5-level lossless quote grounding w/ double-sided numeric boundary guard (`50 uL` rejected inside `150 uL`), `>= 0.86` fuzzy snapping, and zero-FP EN/ZH numeric tracing (`8x`/`2.22x`/`32k`/sentence-end integers) |
 | Unverified "not reported" claims | Re-executes every `not_reported[].searched` regex against non-reference paragraphs and emits `ABSENCE_HIT` if body matches exist |
 | Path/contract mismatches in sandboxes | Mount-agnostic `/skills/*/scripts/litqa.py`, companion multi-format reader, dynamic `output_contract` adapter, early skeleton checkpoint, and 6-file atomic delivery (`result.json`, `/app/answers.json`, `answers.md`, `evidence_check.json`, `evidence-links.csv`, `verify_qa.py`) |
 
@@ -25,7 +25,7 @@ No external packages are required (`Python 3.9+` standard library; optional `pym
 # Run the offline synthetic minimal example end-to-end
 bash examples/minimal/run_example.sh
 
-# Run the 65+ unit & end-to-end regression suite
+# Run the 75-case unit & end-to-end regression suite
 python3 tests/verify_skill.py
 
 # Run the 10-probe deterministic adversarial ablation suite

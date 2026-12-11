@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v3.0.0.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v3.1.0.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers
   - Silent multi-format companion document text extraction (PDF/DOCX/XML/HTML/TeX)
   - Dynamic output_contract adaptation & JSON Schema validation (additionalProperties, enum)
   - Honest early checkpoint management with .checkpoint_sha anti-stale guard
-  - 5-level lossless verbatim quote grounding with double-sided numeric boundary guard
-    and high-precision fuzzy source snapping (>= 0.86 similarity, numeric-token invariant)
+  - Fast O(len) verbatim grounding (L1+L2) separated from full 5-level lossless quote grounding
+    with double-sided numeric boundary guard & >= 0.86 fuzzy source snapping
   - Zero-false-positive bilingual (EN + ZH) numeric token extraction & comparison
+    (supports sentence-ending integers, multiplier/unit suffixes like 8x/2.22x/32k, and ZH counters)
   - Safe AST arithmetic evaluator (forbids eval() and exponential DoS)
 """
 
@@ -43,9 +44,11 @@ SCHEMA_WRAPPERS = ("output_contract", "result_schema", "json_schema", "output_sc
 
 _WORDXML_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 
-# Strict numeric token regex (handles thousand separators, decimals, scientific notation)
+# Numeric token regex: handles thousand separators, decimals, scientific notation,
+# sentence-ending integers ("batch size 8."), and multiplier/unit suffixes ("8x", "2.22x", "32k", "16-token")
+# while still blocking embedded identifier digits (P28, A100, CO2, 1.2.3).
 _NUM_RE = re.compile(
-    r"(?<![A-Za-z0-9_.])[-−+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-−+]?\d+)?(?![A-Za-z0-9_.])"
+    r"(?<![A-Za-z0-9_.])[-−+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-−+]?\d+)?(?![0-9_]|\.[0-9])"
 )
 
 # Structural references & non-measurement indices stripped from Chinese/English claim text
@@ -63,6 +66,12 @@ _STRUCT_REF_ZH_RE = re.compile(
 _STRUCT_ORDINAL_ZH_RE = re.compile(
     r"第\s*[一二两三四五六七八九十百零\d]+\s*(?:节|小节|章|部分|段|题|问|组|条|项|步|次|篇|页|行|列|表|图|个|种|类)"
 )
+# Chinese small-integer discourse counters (e.g. "3种状态", "2处冲突", "4个条件") — excludes measurement units
+_ZH_DISCOURSE_COUNT_RE = re.compile(
+    r"(?<![0-9.%％-])([1-9])\s*(?:种|类|项|个|组|处|条|篇|位|套|步|部分|方面|条件|状态|方案|变体|指标|模型|催化剂|段落)(?![0-9.%％])"
+)
+# Alloy / material code patterns like Ti-6Al-4V, Al-7075, Ni-20Cr
+_ALLOY_CODE_RE = re.compile(r"\b[A-Z][a-z]?(?:-\d+(?:\.\d+)?[A-Z][a-z]?)+(?![0-9])")
 _BRACKET_ENUM_RE = re.compile(r"(?:[\(（\[【]\s*\d{1,2}\s*[\)）\]】]|[①②③④⑤⑥⑦⑧⑨⑩])")
 _YEAR_RE = re.compile(r"^(?:19|20)\d{2}$")
 
@@ -554,9 +563,11 @@ def extract_claim_numbers_zero_fp(claim_text: str) -> list[str]:
     s = _STRUCT_ORDINAL_ZH_RE.sub(" ", s)
     s = _STRUCT_REF_EN_RE.sub(" ", s)
     s = _STRUCT_REF_ZH_RE.sub(" ", s)
+    s = _ZH_DISCOURSE_COUNT_RE.sub(" ", s)
     s = _BRACKET_ENUM_RE.sub(" ", s)
-    # Strip chemical formula subscripts like CO2, H2O, Al2O3, TiO2, O2, N2, H2, C3N4
-    s = re.sub(r"(?<=[A-Za-z])\d+(?=[A-Za-z\s,.;:)\]）】，。；：]|$)", " ", s)
+    # Strip alloy codes (Ti-6Al-4V) and chemical/model subscript digits (CO2, H2O, g-C3N4, INT8, FP16)
+    s = _ALLOY_CODE_RE.sub(" ", s)
+    s = re.sub(r"(?<=[A-Za-z])\d+(?=[A-Za-z\s,.;:)\]）】，。；：/]|$)", " ", s)
     # Strip trailing period before punctuation
     s = re.sub(r"\.(?=\s|$|[，。；：、,;:\)])", " ", s)
     nums: list[str] = []
@@ -625,7 +636,12 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
     for st in range(lo, hi):
         for length in range(min_len, max_len, 2):
             en = min(len(tn), st + length)
-            ratio = difflib.SequenceMatcher(None, tn[st:en], qn, autojunk=False).ratio()
+            cand_sm = difflib.SequenceMatcher(None, tn[st:en], qn, autojunk=False)
+            if cand_sm.real_quick_ratio() < max(min_ratio, best[0]):
+                continue
+            if cand_sm.quick_ratio() < max(min_ratio, best[0]):
+                continue
+            ratio = cand_sm.ratio()
             if ratio > best[0]:
                 best = (ratio, st, en)
     if best[0] < min_ratio:
@@ -646,16 +662,8 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
     return frag
 
 
-def ground_quote_in_paragraph(quote: str, source_text: str) -> dict[str, Any]:
-    """5-level lossless quote grounding within one paragraph.
-
-    Returns dict(matched, verified, level, quote):
-      - L1_exact: exact substring w/ numeric boundary guard -> verified='verbatim'
-      - L2_norm: NFKC/dash/whitespace normalized match -> verified='verbatim'
-      - L3_jats: JATS spacing match (returns exact source sentence) -> verified='repaired_to_source'
-      - L4_ellipsis: longest >=10-char segment around '...' -> verified='repaired_to_source'
-      - L5_fuzzy: SequenceMatcher >= 0.86 word-boundary snap -> verified='repaired_to_source'
-    """
+def ground_quote_fast_verbatim(quote: str, source_text: str) -> dict[str, Any]:
+    """Fast O(len) verbatim grounding (L1_exact + L2_norm only; zero fuzzy loops)."""
     q = str(quote or "").strip().strip('"“”')
     q = re.sub(r"^\.\.\.|\.\.\.$|^…|…$", "", q).strip()
     if not q or not source_text:
@@ -685,6 +693,26 @@ def ground_quote_in_paragraph(quote: str, source_text: str) -> dict[str, Any]:
                 "level": "L2_norm",
                 "quote": snapped,
             }
+
+    return {"matched": False, "verified": "NOT_FOUND", "level": None, "quote": q}
+
+
+def ground_quote_in_paragraph(quote: str, source_text: str) -> dict[str, Any]:
+    """5-level lossless quote grounding within one paragraph.
+
+    Returns dict(matched, verified, level, quote):
+      - L1_exact: exact substring w/ numeric boundary guard -> verified='verbatim'
+      - L2_norm: NFKC/dash/whitespace normalized match -> verified='verbatim'
+      - L3_jats: JATS spacing match (returns exact source sentence) -> verified='repaired_to_source'
+      - L4_ellipsis: longest >=10-char segment around '...' -> verified='repaired_to_source'
+      - L5_fuzzy: SequenceMatcher >= 0.86 word-boundary snap -> verified='repaired_to_source'
+    """
+    fast = ground_quote_fast_verbatim(quote, source_text)
+    if fast["matched"]:
+        return fast
+    q = fast["quote"]
+    if not q or not source_text:
+        return fast
 
     # L3: JATS spacing-normalized match (preserves adjacent number separation)
     def _compact(s: str) -> str:
