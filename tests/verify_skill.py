@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Comprehensive 68-test verification suite for literature-qa v3.0.0.
+"""Comprehensive 106-test verification suite for literature-qa v4.2.0.
 
 Zero external dependencies (Python 3.9+ stdlib unittest). Verifies guardrails,
 multi-format ingestion, manifest gap checks, 60 KB chunking under the 8 KB
-tool-output pruner limit, 5-radar watchlist, 5-level quote grounding/repair,
-zero-FP bilingual numeric tracing, dynamic output_contract adaptation,
-6-deliverable emission, adversarial ablation, and package hygiene.
+tool-output pruner limit, 9-radar watchlist, 5-level quote grounding/repair,
+directional calc (R1..Rk), zero-FP bilingual numeric tracing & attribution,
+dynamic output_contract adaptation, 6-deliverable emission, adversarial
+ablation, cross-repo doc version consistency, and package hygiene.
 """
 
 from __future__ import annotations
@@ -866,10 +867,10 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "4.1.0"', txt)
+        self.assertIn('version: "4.2.0"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
-        # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
-        self.assertLessEqual(len(txt.encode("utf-8")), 7000)
+        # Strictly <= 7800 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
+        self.assertLessEqual(len(txt.encode("utf-8")), 7800)
 
     def test_66_github_url_txt_valid_public_https(self) -> None:
         lines = [ln.strip() for ln in (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -1534,6 +1535,124 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertNotIn("monotonic_guard_preserved", chk)
+
+    def test_101_calc_directional_compare_and_base_new_aliases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work = pathlib.Path(td) / "work"
+            (work / "litqa").mkdir(parents=True)
+            r1 = _run_cli(["calc", "--op", "compare", "0.584", "0.562", "--label", "ColdDrug AUPRC", "--work", str(work)])
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIn("0.584 > 0.562", r1.stdout)
+            self.assertIn("better=first (higher=better)", r1.stdout)
+            r2 = _run_cli(["calc", "--op", "compare", "1.80e-4", "3.01e-4", "--lower-is-better", "--label", "NOI EC10", "--work", str(work)])
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("0.00018 < 0.000301", r2.stdout)
+            self.assertIn("better=first (lower=better)", r2.stdout)
+            r3 = _run_cli(["calc", "--op", "pct_change", "--base", "17.9", "--new", "19.10", "--reported", "6.7%", "--work", str(work)])
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            self.assertIn("base=17.9 -> new=19.1: increase", r3.stdout)
+            self.assertIn("-> match", r3.stdout)
+
+    def test_102_prep_prints_inline_chunks_and_task_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            (inp / "task.md").write_text("Write answers to /app/output/result.json with verbatim quotes.\n", encoding="utf-8")
+            r = _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("TASK_MD: Write answers to /app/output/result.json", r.stdout)
+            self.assertIn("CHUNKS (1): 1=[P1..", r.stdout)
+            self.assertLessEqual(len(r.stdout.encode("utf-8")), 7400)
+
+    def test_103_attribution_zero_fp_on_table_rows_comparisons_and_footnotes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "attr-nofp",
+                "paper_id": "ATTR-NOFP",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Results", "text": "Kang et al. | 353.0 | 631.00 ± 17.06 | 47.4 | 0.623 ± 0.010"},
+                    {"paragraph_id": "P2", "section": "Results", "text": "DLM-DTI achieved 0.643 AUPRC using 24.56% of parameters compared to Kang et al."},
+                    {"paragraph_id": "P3", "section": "Table 2", "text": "Table 2 Footnotes: (a) Toxic ratio TR follows Escher et al. (2020) eq 5."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "汇报表格基线、对比结果与表注定义。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered", "answer": "表格基线 353.0M，对比 0.643，表注定义 TR。",
+                "claims": [
+                    {"part": "a", "text": "基线参数 353.0 M、AUPRC 0.623 ± 0.010。", "basis": "measured",
+                     "evidence": [{"paragraph_id": "P1", "quote": "Kang et al. | 353.0 | 631.00 ± 17.06 | 47.4 | 0.623 ± 0.010"}]},
+                    {"part": "b", "text": "DLM-DTI AUPRC 为 0.643，参数占比 24.56%。", "basis": "measured",
+                     "evidence": [{"paragraph_id": "P2", "quote": "DLM-DTI achieved 0.643 AUPRC using 24.56% of parameters compared to Kang et al."}]},
+                    {"part": "c", "text": "表 2 表注说明 TR 定义依据 eq 5。", "basis": "measured",
+                     "evidence": [{"paragraph_id": "P3", "quote": "Table 2 Footnotes: (a) Toxic ratio TR follows Escher et al. (2020) eq 5."}]},
+                ],
+            })
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertEqual([a for a in chk["advisories"] if "ATTRIBUTION" in a], [], chk["advisories"])
+
+    def test_104_named_per_question_patches_non_clobbering_and_done_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            G.write_json_atomic(work / "litqa" / "patch_Q1.json", {"question_id": "Q1", "add_conditions": ["patched_q1_cond"]})
+            G.write_json_atomic(work / "litqa" / "patch_Q2.json", {"question_id": "Q2", "add_conditions": ["patched_q2_cond"]})
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn("RECEIPT: result.json=", r.stdout)
+            res = G.read_json_strict(out / "result.json")
+            self.assertIn("patched_q1_cond", res["answers"][0]["conditions"])
+            self.assertIn("patched_q2_cond", res["answers"][1]["conditions"])
+
+    def test_105_doc_version_and_feature_consistency_across_repo(self) -> None:
+        ver = L.VERSION
+        self.assertEqual(ver, "4.2.0")
+        must_match_ver = [
+            "SKILL.md", "README.md", "SUBMISSION.md", "REVIEWER_GUIDE.md",
+            "benchmarks/BENCHMARK.md", "benchmarks/run_ablation.py",
+            "references/gain_verification.md", "references/output-schema.json",
+            "references/domain-rules.md", "references/output-schema.md",
+            "scripts/guardrails.py", "scripts/litqa.py",
+            "examples/minimal/case.json", "examples/minimal/run_example.sh",
+            "examples/minimal/result.example.json",
+        ]
+        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0)\b")
+        bad_default_auto = re.compile(r"(?:确定性\s*`?AUTO_QUOTE`?\s*零返工|deterministic\s+`?AUTO_QUOTE`?\s+attaching|Default\s+`?final`?\s+auto-attaches)", re.I)
+        for rel in must_match_ver:
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertIn(ver, txt, f"{rel} missing current version {ver}")
+            self.assertFalse(stale_re.search(txt), f"{rel} contains stale version string: {stale_re.findall(txt)}")
+            self.assertFalse(bad_default_auto.search(txt), f"{rel} falsely claims AUTO_QUOTE is enabled by default")
+
+    def test_106_fuzzy_snap_rejects_digit_mutation_and_prev_row_bleed(self) -> None:
+        src = (
+            "Teacher only | 0.911 ± 0.002 | 0.635 ± 0.002 | 0.880 ± 0.012 | 0.800 ± 0.014\n"
+            "Adaptation | **0.912** ± **0.004** | **0.643** ± **0.006** | **0.888** ± **0.014** | 0.793 ± 0.015"
+        )
+        # Hallucinated 0.014 in last cell must NOT snap by bleeding 0.014 from previous row
+        bad_q = "Adaptation | **0.912** ± **0.004** | **0.643** ± **0.006** | **0.888** ± **0.014** | 0.793 ± 0.014"
+        res_bad = G.ground_quote_in_paragraph(bad_q, src)
+        self.assertFalse(res_bad["matched"], res_bad)
+        # Genuine word typo with identical ordered numbers still snaps cleanly
+        typo_q = "Adaptaton | **0.912** ± **0.004** | **0.643** ± **0.006** | **0.888** ± **0.014** | 0.793 ± 0.015"
+        res_ok = G.ground_quote_in_paragraph(typo_q, src)
+        self.assertTrue(res_ok["matched"], res_ok)
+        self.assertIn("0.793 ± 0.015", res_ok["quote"])
 
 
 if __name__ == "__main__":

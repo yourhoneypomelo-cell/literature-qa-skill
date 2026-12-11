@@ -4,7 +4,7 @@
 
 ## Purpose
 
-Plain LLM literature QA routinely produces structurally valid JSON that still fails scientific accuracy, evidence grounding, or contract checks. `benchmarks/run_ablation.py` injects 14 high-frequency failure modes and verifies that `literature-qa v4.0.0` either **catches and reports** the exact defect or **deterministically heals** it without losing deliverables:
+Plain LLM literature QA routinely produces structurally valid JSON that still fails scientific accuracy, evidence grounding, or contract checks. `benchmarks/run_ablation.py` injects 14 high-frequency failure modes and verifies that `literature-qa v4.2.0` either **catches and reports** the exact defect or **deterministically heals** it without losing deliverables:
 
 | Probe | Injected Fault | Expected Deterministic Behavior |
 |---|---|---|
@@ -19,7 +19,7 @@ Plain LLM literature QA routinely produces structurally valid JSON that still fa
 | `P09_table_f1_conflict_radar` | Inject P=0.80, R=0.70, F1=0.95 table row | `prep` flags `CHECK TABLE_SANITY` harmonic-mean inconsistency automatically |
 | `P10_manifest_input_gap` | List missing `P99` in `paragraph_manifest` | `prep` flags `WARNING input_gap` and records gap in `coverage.material_warnings` & `uncertainties` |
 | `P11_superscript_quote_norm` | Write `0.08 cm^2` / `10^-3` vs `0.08 cm²` / `10⁻³` | Index-mapped L2 matches verbatim and slices back exact original `0.08 cm²` / `10⁻³` |
-| `P12_auto_quote_num_heal` | Omit `1000` from quote while `P2` contains it | Default `final` auto-attaches verbatim span (`AUTO_QUOTE`, `rc=0`); `--no-auto-quote --strict` blocks (`rc=1`) |
+| `P12_quote_num_guard_and_hint` | Omit `1000` from quote while `P2` contains it | Default `--strict` blocks with `QUOTE` + verbatim hint (`rc=1`); opt-in `--auto-quote` heals cleanly (`rc=0`) |
 | `P13_calc_recompute_audit` | `calc --op pct_change 8.0 12.4 --reported 40%` | Detects `MISMATCH` (`55%` vs `40%`) and embeds `R1` provenance into `result.json["recomputations"]` |
 | `P14_placeholder_and_monotonic_guard` | Corrupt `ans_2.json`, then inject `"TBD"` | Monotonic guard preserves prior clean `result.json`; recursive scanner blocks `PLACEHOLDER` |
 

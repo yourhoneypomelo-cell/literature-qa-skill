@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v4.0.0.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v4.2.0.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers
@@ -10,7 +10,7 @@ Provides:
     multi-fragment '...' elided quote grounding (L4_elided), and >= 0.86 fuzzy source snapping
   - Low-false-positive bilingual (EN + ZH) numeric token extraction & comparison
   - Recursive placeholder scanner (exempts verbatim quotes)
-  - Safe AST arithmetic & stdlib scientific stat engine (pct_change, ratio, diff, f1, sum, mean, ci95, t2, chi2_2x2)
+  - Safe AST arithmetic & stdlib scientific stat engine (pct_change, kn_pct, ratio, diff, compare, f1, sum, mean, ci95, t2, chi2_2x2)
 """
 
 from __future__ import annotations
@@ -745,10 +745,10 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
     # Guard: snapped span must satisfy numeric-boundary verbatim re-check in normalized source
     if find_with_numeric_boundary(frag.lower(), tn) == -1:
         return None
-    # Guard: every number explicitly written in quote must still exist in the snapped span
-    q_nums = {canonical_num(n) for n in extract_raw_numbers(_normalize_math_ascii(quote))}
-    f_nums = source_number_bank(frag)
-    if q_nums and not all(n in f_nums or n.lstrip("-") in f_nums for n in q_nums):
+    # Guard: snapped span must preserve the exact ordered numeric sequence (prevents digit mutation & prev-row bleed)
+    q_seq = [canonical_num(n).lstrip("-") for n in extract_raw_numbers(_normalize_math_ascii(quote))]
+    f_seq = [canonical_num(n).lstrip("-") for n in extract_raw_numbers(_normalize_math_ascii(frag))]
+    if q_seq != f_seq:
         return None
     return frag
 
@@ -1011,14 +1011,20 @@ def two_sided_z_p(z_val: float) -> float:
     return max(0.0, min(1.0, math.erfc(abs(z_val) / math.sqrt(2.0))))
 
 
-def run_scientific_calc(op: str, nums: list[float]) -> dict[str, Any]:
-    """Deterministic stdlib scientific calculations returning value + formula + details."""
+def run_scientific_calc(op: str, nums: list[float], *, lower_is_better: bool = False) -> dict[str, Any]:
+    """Deterministic stdlib scientific calculations returning value + formula + directional details."""
     o = op.strip().lower()
     if o in ("pct_change", "pct"):
         if len(nums) != 2 or nums[0] == 0:
             raise ValueError("pct_change requires 2 numbers: old new (old != 0)")
         val = (nums[1] - nums[0]) / nums[0] * 100.0
-        return {"value": round(val, 6), "unit": "%", "formula": f"({nums[1]} - {nums[0]}) / {nums[0]} * 100"}
+        rel = "increase (new > base)" if nums[1] > nums[0] else ("decrease (new < base)" if nums[1] < nums[0] else "equal")
+        return {
+            "value": round(val, 6),
+            "unit": "%",
+            "formula": f"({nums[1]} - {nums[0]}) / {nums[0]} * 100",
+            "direction": f"base={nums[0]:g} -> new={nums[1]:g}: {rel}",
+        }
     if o == "kn_pct":
         if len(nums) != 2 or nums[1] == 0:
             raise ValueError("kn_pct requires 2 numbers: k n (n != 0)")
@@ -1028,12 +1034,42 @@ def run_scientific_calc(op: str, nums: list[float]) -> dict[str, Any]:
         if len(nums) != 2 or nums[1] == 0:
             raise ValueError("ratio requires 2 numbers: a b (b != 0)")
         val = nums[0] / nums[1]
-        return {"value": round(val, 6), "unit": "x", "formula": f"{nums[0]} / {nums[1]}"}
+        cmp_s = f"{nums[0]:g} > {nums[1]:g}" if nums[0] > nums[1] else (f"{nums[0]:g} < {nums[1]:g}" if nums[0] < nums[1] else "equal")
+        return {"value": round(val, 6), "unit": "x", "formula": f"{nums[0]} / {nums[1]}", "direction": cmp_s}
     if o == "diff":
         if len(nums) != 2:
             raise ValueError("diff requires 2 numbers: a b")
         val = nums[0] - nums[1]
-        return {"value": round(val, 6), "unit": "", "formula": f"{nums[0]} - {nums[1]}"}
+        cmp_s = f"{nums[0]:g} > {nums[1]:g}" if nums[0] > nums[1] else (f"{nums[0]:g} < {nums[1]:g}" if nums[0] < nums[1] else "equal")
+        return {"value": round(val, 6), "unit": "", "formula": f"{nums[0]} - {nums[1]}", "direction": cmp_s}
+    if o == "compare":
+        if len(nums) != 2:
+            raise ValueError("compare requires 2 numbers: a b")
+        a, b = nums
+        diff_v = round(a - b, 6)
+        ratio_v = round(a / b, 6) if b != 0 else None
+        pct_v = round((a - b) / b * 100.0, 4) if b != 0 else None
+        if a > b:
+            rel = f"{a:g} > {b:g}"
+            win = "second (lower=better)" if lower_is_better else "first (higher=better)"
+        elif a < b:
+            rel = f"{a:g} < {b:g}"
+            win = "first (lower=better)" if lower_is_better else "second (higher=better)"
+        else:
+            rel = f"{a:g} == {b:g}"
+            win = "tie"
+        out: dict[str, Any] = {
+            "value": diff_v,
+            "unit": "",
+            "diff": diff_v,
+            "formula": f"compare({a:g} vs {b:g})",
+            "direction": f"{rel}; better={win}",
+        }
+        if ratio_v is not None:
+            out["ratio"] = ratio_v
+        if pct_v is not None:
+            out["pct_vs_second"] = pct_v
+        return out
     if o == "f1":
         if len(nums) != 2 or (nums[0] + nums[1]) == 0:
             raise ValueError("f1 requires 2 numbers: precision recall")
@@ -1078,4 +1114,4 @@ def run_scientific_calc(op: str, nums: list[float]) -> dict[str, Any]:
         p_val = two_sided_z_p(math.sqrt(chi2))
         or_val = round((a * d) / (b * c), 6) if (b * c) > 0 else None
         return {"value": round(chi2, 6), "p": round(p_val, 6), "odds_ratio": or_val, "formula": f"chi2_2x2({a:g},{b:g},{c:g},{d:g})"}
-    raise ValueError(f"Unknown calc op {op!r}; supported: pct_change, kn_pct, ratio, diff, f1, sum, mean, ci95, t2, chi2_2x2")
+    raise ValueError(f"Unknown calc op {op!r}; supported: pct_change, kn_pct, ratio, diff, compare, f1, sum, mean, ci95, t2, chi2_2x2")

@@ -1,21 +1,21 @@
-# `literature-qa` v4.1.0 — Evidence-Anchored Scientific Literature QA Skill
+# `literature-qa` v4.2.0 — Evidence-Anchored Scientific Literature QA Skill
 
-A zero-dependency, offline-safe Agent Skill (`Python 3.9+` stdlib only) for answering multi-part scientific questions over paragraph-numbered research papers with machine-verified verbatim quotes, deterministic scientific calculation provenance (`R1..Rk`), 9-radar conflict/stat pre-screening, automatic quote-span grounding, 4-tier epistemic stratification, and tamper-proof read coverage.
+A zero-dependency, offline-safe Agent Skill (`Python 3.9+` stdlib only) for answering multi-part scientific questions over paragraph-numbered research papers with machine-verified verbatim quotes, directional scientific calculation provenance (`R1..Rk`), 9-radar conflict/stat pre-screening, strict quote-level numeric grounding with verbatim hints, 4-tier epistemic stratification, and tamper-proof read coverage.
 
-- **Version**: `4.1.0`
+- **Version**: `4.2.0`
 - **Target users**: Researchers, literature-review workflows, and autonomous coding/reading agents operating under strict token/step/time budgets (`64 req / 900 s / 16,384 tok / 8,192-byte tool-output pruning`).
 - **Public repository**: `https://github.com/yourhoneypomelo-cell/literature-qa-skill`
 
 ## 1. Key Capabilities & Mechanism
 
-| Pain Point in Plain LLM QA | `literature-qa v4.0.0` Mechanism |
+| Pain Point in Plain LLM QA | `literature-qa v4.2.0` Mechanism |
 |---|---|
-| `SKILL.md` or long papers truncated by 8,192-byte pruners | `SKILL.md` strictly `<= 7.0 KB` UTF-8 (zero Step-1 pruning); `prep` prints `< 6 KB` digest; `read 1..N` streams `<= 7.2 KB` UTF-8 byte-capped chunks (one per call) with closed-loop `[CLOCK]` 420s pace gating and tamper-proof `read_log.json` coverage |
-| Single-turn 16,384-token crash & multi-turn rework spirals | Anti-reasoning-bloat cue + incremental 1-question heredoc + `final` in ONE bash call (`ans_1..N.json`, `< 3.5k tok`), tiny non-destructive `patch_*.json` overrides, and monotonic atomic best-checkpoint protection |
-| Mental arithmetic & statistical verification errors | Logged `litqa.py calc` stdlib engine (`pct_change`, `kn_pct`, `ratio`, `diff`, `f1`, `sum`, `mean`, `ci95`, Welch `t2`, `chi2_2x2`, AST `--expr`) emitting `R1..Rk` provenance into `result.json["recomputations"]` + `answers.md` |
+| `SKILL.md` or long papers truncated by 8,192-byte pruners | `SKILL.md` strictly `<= 7.8 KB` UTF-8 (zero Step-1 pruning); `prep` prints `< 6.5 KB` digest with inline `TASK_MD` & `CHUNKS (N)`; `read 1..N` streams `<= 7.2 KB` UTF-8 byte-capped chunks (one per call) with 420s pace gating and tamper-proof `read_log.json` coverage |
+| Single-turn 16,384-token crash & multi-turn rework spirals | Un-rushed 1-question heredoc + `final` in ONE bash call (`ans_1..N.json`), per-question named `patch_<qid>.json` overrides, and monotonic atomic best-checkpoint protection |
+| Mental arithmetic, polarity & direction errors | Logged `litqa.py calc` stdlib engine (`pct_change --base --new`, `compare --lower-is-better`, `kn_pct`, `ratio`, `diff`, `f1`, `sum`, `mean`, `ci95`, Welch `t2`, `chi2_2x2`, AST `--expr`) exporting ONLY cited `R1..Rk` provenance into `result.json["recomputations"]` + `answers.md` |
 | Subtle cross-section, table & statistical contradictions | 9-radar `prep` scanner (`scan.json`): `TABLE_NOTE_LINKS`, `ERRATA`, `LIMITATIONS`, `ORPHAN_NUMBERS`, `TABLE_SANITY` (F1), `KN_PCT_MISMATCH`, `CI_STAT_ANOMALY`, `CROSS_SECTION_DIFF`, `LOST_EQUATION` & `ACRONYM_CONFLICT` |
-| Shifted quotes, superscript mismatches & unquoted numbers | Index-mapped lossless L1/L2 grounding (`cm^2`→`cm²`, `10^-3`→`10⁻³`), ordered multi-fragment `"frag1 ... frag2"` (`L4_elided`), `>= 0.86` fuzzy snapping, double numeric boundary guard (`50 uL` rejected inside `150 uL`), and deterministic `AUTO_QUOTE` attaching exact verbatim spans for paragraph-verified numbers |
-| Unverified absences, wrong attribution, or placeholder leaks | Re-executes `not_reported[].searched` regex (`ABSENCE_HIT` / `ABSENCE_UNSEARCHED`), checks third-party citation attribution (`ATTRIBUTION`), hard-blocks `TODO/TBD/placeholder` (`PLACEHOLDER`), enforces 90 KB `result.json` cap & `sha256_16` source provenance |
+| Shifted quotes, superscript mismatches & unquoted numbers | Index-mapped lossless L1/L2 grounding (`cm^2`→`cm²`, `10^-3`→`10⁻³`), ordered multi-fragment `"frag1 ... frag2"` expanded into contiguous `L1_elided_part` spans, `>= 0.86` fuzzy snapping, double numeric boundary guard (`50 uL` rejected inside `150 uL`), and strict default `QUOTE` blocking with 1-line verbatim hints (plus opt-in `--auto-quote`) |
+| Unverified absences, wrong attribution, or placeholder leaks | Re-executes `not_reported[].searched` regex (`ABSENCE_HIT` / `ABSENCE_UNSEARCHED`), checks third-party prose attribution (`ATTRIBUTION` w/ table/baseline zero-FP filter), hard-blocks `TODO/TBD/placeholder` (`PLACEHOLDER`), enforces 90 KB `result.json` cap & `sha256_16` source provenance |
 
 ## 2. Quick Start & Minimal Reproducible Demo
 
@@ -25,7 +25,7 @@ No external packages are required (`Python 3.9+` standard library; optional `pym
 # Run the offline synthetic minimal example end-to-end
 bash examples/minimal/run_example.sh
 
-# Run the 100-case unit & end-to-end regression suite
+# Run the 106-case unit & end-to-end regression suite
 python3 tests/verify_skill.py
 
 # Run the 14-probe deterministic adversarial ablation suite
@@ -43,7 +43,7 @@ python3 /skills/*/scripts/litqa.py read 1
 
 # 3. Batch consistency/absence searches & logged deterministic calculations (R1..Rk)
 python3 /skills/*/scripts/litqa.py grep 'regex'
-python3 /skills/*/scripts/litqa.py calc --op pct_change 8.0 12.4 --label "gain" --reported "55%" --source P4
+python3 /skills/*/scripts/litqa.py calc --op pct_change --base 8.0 --new 12.4 --label "gain" --reported "55%" --source P4
 python3 /skills/*/scripts/litqa.py show P4 --sents
 
 # 4. Write one question per bash call via heredoc + immediately verify via `final`

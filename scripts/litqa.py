@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""litqa v4.1.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
+"""litqa v4.2.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
 
 Subcommands:
   prep     [--input /input] [--case ...] [--work /app/work] [--out /app/output]
            Ingest case.json + companion files under /input, validate paragraph manifest,
            split multi-part questions (a)(b)(c), run 9-radar conflict/table/stat/errata scan
            (persisted to scan.json), build <=6800-char / <=7200-byte chunks, write early
-           skeleton result.json, print <6KB digest.
+           skeleton result.json, print <6.5KB digest with inline chunk map & task notes.
   read     N [M] [--work /app/work] [--force]
            Print reading chunk N (or N..M, strictly <7400 UTF-8 bytes) and log read paragraphs.
            Enforces closed-loop [PACE] hard gate at >=420s if 0 drafts written.
@@ -16,18 +16,19 @@ Subcommands:
            Smart-case regex search across all paragraphs; capped <7400 UTF-8 bytes; logged.
   scan     [module] [--work /app/work]
            Inspect full 9-radar pre-screen findings saved in scan.json.
-  calc     (--expr EXPR | --op OP n1 n2 ...) [--label L] [--reported R] [--source P1,P2] [--work ...]
-           Logged deterministic AST arithmetic & stdlib scientific stat engine (R1, R2...).
-           Appends to recompute.jsonl and embeds provenance in result.json + answers.md.
+  calc     (--expr EXPR | --op OP n1 n2 ...) [--base A --new B] [--lower-is-better]
+           [--label L] [--reported R] [--source P1,P2] [--work ...]
+           Logged deterministic AST arithmetic & stdlib scientific stat/direction engine (R1..Rk).
+           Appends to recompute.jsonl and embeds cited R# provenance in result.json + answers.md.
   template [--work /app/work]
            Print compact pre-filled per-question JSON skeleton with exact question_ids & parts.
-  final    [--work /app/work] [--out /app/output] [--strict] [--no-auto-quote] [--force]
+  final    [--work /app/work] [--out /app/output] [--strict] [--auto-quote] [--force]
            Merge ans_*.json + patch_*.json overrides, expand refs/@groups, run lossless
-           verbatim + superscript/LaTeX + '...' elided + fuzzy quote grounding, auto-attach
-           verbatim quote spans for paragraph-verified numbers, check placeholders/attribution/
-           absence/conflicts/recomputations, guard monotonic best checkpoint & 90KB cap, and
-           atomically write result.json, /app/answers.json, answers.md, evidence_check.json,
-           and evidence-links.csv.
+           verbatim + superscript/LaTeX + '...' elided (expanded to contiguous L1_elided_part)
+           + fuzzy quote grounding, enforce hard QUOTE check (with verbatim hint; opt-in
+           --auto-quote), check placeholders/attribution/absence/conflicts/cited recomputations,
+           guard monotonic best checkpoint & 90KB cap, and atomically write result.json,
+           /app/answers.json, answers.md, evidence_check.json, evidence-links.csv, verify_qa.py.
   check    [--work /app/work] [--out /app/output] [--result ...]
            Independently verify an existing result.json against index & contract.
 """
@@ -79,7 +80,7 @@ from guardrails import (
     write_text_atomic,
 )
 
-VERSION = "4.1.0"
+VERSION = "4.2.0"
 CHUNK_CHARS = 6800
 CHUNK_BYTES = 7200
 SEG_CHARS = 5800
@@ -685,6 +686,19 @@ _THIRD_PARTY_CITE_RE = re.compile(
     r"\baccording\s+to\s+[A-Z][a-z]+|\[\d+(?:\s*[-,–]\s*\d+)*\]\s*(?:reported|found|showed|demonstrated|observed))",
     re.I,
 )
+_THIRD_PARTY_FINDING_PROSE_RE = re.compile(
+    r"(?:\bet\s+al\.?\s*(?:\(\d{4}\)|\[\d+(?:\s*[-,–]\s*\d+)*\])?\s*(?:reported|found|showed|observed|demonstrated|obtained|measured|achieved|proposed|suggested|noted|concluded)\b|"
+    r"\b(?:previous|prior|earlier|other)\s+(?:stud(?:y|ies)|work|reports?|authors?)\s+(?:have\s+)?(?:reported|found|showed|observed|demonstrated|obtained|measured|achieved|suggested)\b|"
+    r"\baccording\s+to\s+[A-Z][a-z]+|"
+    r"\[\d+(?:\s*[-,–]\s*\d+)*\]\s*(?:reported|found|showed|demonstrated|observed))",
+    re.I,
+)
+_COMPARE_BASELINE_CITE_RE = re.compile(
+    r"\b(?:compared\s+(?:to|with)|versus|vs\.?|outperform(?:ed|s|ing)?|superior\s+to|faster\s+than|"
+    r"lower\s+than|higher\s+than|relative\s+to|against)\b.{0,50}\bet\s+al\.?",
+    re.I,
+)
+_TABLE_FOOTNOTE_HEAD_RE = re.compile(r"^\s*(?:Table|Tab\.?|Fig\.?|Figure)\s*[A-Za-z0-9.]*\s*(?:Footnote|Note)s?\s*:", re.I)
 _SELF_STUDY_CUE_RE = re.compile(
     r"\b(?:we\s+(?:measured|found|observed|tested|synthesized|fabricated|obtained|achieved|evaluated|report)|"
     r"our\s+(?:results?|measurements?|experiments?|study|device|catalyst|model|method)|"
@@ -1298,7 +1312,22 @@ def cmd_prep(args: list[str]) -> int:
             lines.append("  " + item)
 
     n_chunks = len(chunks)
-    lines.append(f"\nREADING PLAN: {n_chunks} chunks (<= {CHUNK_CHARS} chars each, refs excluded). Run strictly ONE `read K` per bash call (NEVER chain `read 1; read 2` with `;` or `&&`, or >8KB output gets pruned!).")
+    chunk_brief = ", ".join(
+        f"{ci}=[{ch[0]}..{ch[-1]}]" if len(ch) > 1 else f"{ci}=[{ch[0]}]"
+        for ci, ch in enumerate(chunks[:20], 1)
+    )
+    if n_chunks > 20:
+        chunk_brief += f", ... (+{n_chunks - 20})"
+    task_md_path = inp / "task.md"
+    if task_md_path.is_file():
+        try:
+            t_raw = re.sub(r"\s+", " ", task_md_path.read_text(encoding="utf-8", errors="replace")).strip()
+            if t_raw:
+                lines.append(f"\nTASK_MD: {t_raw[:360]}")
+        except Exception:
+            pass
+    lines.append(f"\nCHUNKS ({n_chunks}): {chunk_brief}")
+    lines.append(f"READING PLAN: {n_chunks} chunks (<= {CHUNK_CHARS} chars each, refs excluded). Run strictly ONE `read K` per bash call (NEVER chain `read 1; read 2` with `;` or `&&`, or >8KB output gets pruned!).")
     lines.append(f"SKELETON: {out / 'result.json'} written (status=partial until `final`).")
     lines.append(_clock_line(work_str, index))
 
@@ -1527,6 +1556,9 @@ def cmd_calc(args: list[str]) -> int:
     label = ""
     reported: str | None = None
     source = ""
+    base_val: str | None = None
+    new_val: str | None = None
+    lower_is_better = False
     num_strs: list[str] = []
     i = 0
     while i < len(args):
@@ -1543,6 +1575,12 @@ def cmd_calc(args: list[str]) -> int:
             reported = args[i + 1]; i += 2
         elif a in ("--source", "--sources") and i + 1 < len(args):
             source = args[i + 1]; i += 2
+        elif a in ("--base", "--old") and i + 1 < len(args):
+            base_val = args[i + 1]; i += 2
+        elif a == "--new" and i + 1 < len(args):
+            new_val = args[i + 1]; i += 2
+        elif a == "--lower-is-better":
+            lower_is_better = True; i += 1
         elif a == "--list":
             rows = _load_recomputations(work_str)
             print(json.dumps(rows, ensure_ascii=False, indent=2)[: STDOUT_SAFE_CAP - 200])
@@ -1550,19 +1588,24 @@ def cmd_calc(args: list[str]) -> int:
         else:
             num_strs.append(a); i += 1
 
+    if base_val is not None and new_val is not None and not num_strs:
+        num_strs = [base_val, new_val]
+        if op is None and expr is None:
+            op = "pct_change"
+
     try:
         if expr is not None:
             val = round(safe_eval_expr(expr), 6)
             details: dict[str, Any] = {"value": val, "formula": expr.strip()}
         elif op is not None:
             nums = [float(x.replace(",", "").rstrip("%")) for x in num_strs]
-            details = run_scientific_calc(op, nums)
+            details = run_scientific_calc(op, nums, lower_is_better=lower_is_better)
             val = float(details["value"])
         elif len(num_strs) == 1:
             val = round(safe_eval_expr(num_strs[0]), 6)
             details = {"value": val, "formula": num_strs[0].strip()}
         else:
-            sys.exit("Usage: litqa.py calc (--expr 'EXPR' | --op pct_change|kn_pct|ratio|diff|f1|sum|mean|ci95|t2|chi2_2x2 n1 n2 ...) [--label L] [--reported R] [--source P1,P2]")
+            sys.exit("Usage: litqa.py calc (--expr 'EXPR' | --op pct_change|kn_pct|ratio|diff|compare|f1|sum|mean|ci95|t2|chi2_2x2 n1 n2 ...) [--base OLD --new NEW] [--lower-is-better] [--label L] [--reported R] [--source P1,P2]")
     except Exception as exc:
         sys.exit(f"CALC ERROR: {exc}")
 
@@ -1589,7 +1632,7 @@ def cmd_calc(args: list[str]) -> int:
         "unit": details.get("unit", ""),
         "sources": srcs,
     }
-    for extra_k in ("se", "ci95", "df", "p", "diff", "odds_ratio"):
+    for extra_k in ("direction", "ratio", "pct_vs_second", "se", "ci95", "df", "p", "diff", "odds_ratio"):
         if extra_k in details:
             rec[extra_k] = details[extra_k]
     if reported is not None and str(reported).strip():
@@ -1602,6 +1645,10 @@ def cmd_calc(args: list[str]) -> int:
         fh.write(json.dumps(rec, ensure_ascii=False, allow_nan=False) + "\n")
 
     extra_s = ""
+    if "direction" in rec:
+        extra_s += f" [{rec['direction']}]"
+    if "ratio" in rec:
+        extra_s += f" ratio={rec['ratio']:g}x"
     if "ci95" in rec:
         extra_s += f" CI95={rec['ci95']}"
     if "p" in rec:
@@ -1797,6 +1844,10 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
                 for sk in ("status", "answer", "conditions", "unanswered_parts", "not_reported", "conflicts"):
                     if sk in patch:
                         tgt[sk] = patch[sk]
+                if isinstance(patch.get("add_conditions"), list):
+                    tgt.setdefault("conditions", []).extend(str(x) for x in patch["add_conditions"] if str(x).strip())
+                if isinstance(patch.get("add_unanswered_parts"), list):
+                    tgt.setdefault("unanswered_parts", []).extend(patch["add_unanswered_parts"])
                 if isinstance(patch.get("add_not_reported"), list):
                     tgt.setdefault("not_reported", []).extend(patch["add_not_reported"])
                 if isinstance(patch.get("add_conflicts"), list):
@@ -2003,7 +2054,7 @@ def _write_evidence_csv(out_dir: pathlib.Path, rows: list[dict[str, Any]]) -> No
 
 def _emit_verify_qa_py(out_dir: pathlib.Path) -> None:
     code = '''#!/usr/bin/env python3
-"""Standalone zero-dependency verifier for literature-qa v3.0.0 deliverables."""
+"""Standalone zero-dependency verifier for literature-qa v4.2.0 deliverables."""
 from __future__ import annotations
 import sys
 sys.dont_write_bytecode = True
@@ -2284,13 +2335,21 @@ def _finalize(
                                 break
                         problems.append(
                             f"QUOTE {claim_id}: {', '.join(weak_q)} is in cited paragraph but absent from any quote{hint_s}; "
-                            f"add the verbatim table row/sentence via patch_1.json"
+                            f"add the verbatim table row/sentence via patch_{qid}.json"
                         )
 
             # Epistemic attribution advisory: catch basis=measured on pure third-party citation prose
+            # (strictly skips markdown table rows, table footnotes, and comparative baseline references)
             if basis == "measured" and ev_out:
                 q_texts = [str(e.get("quote") or "") for e in ev_out if e.get("quote")]
-                if q_texts and all(_THIRD_PARTY_CITE_RE.search(qt) and not _SELF_STUDY_CUE_RE.search(qt) for qt in q_texts):
+                if q_texts and all(
+                    "|" not in qt
+                    and not _TABLE_FOOTNOTE_HEAD_RE.search(qt)
+                    and not _COMPARE_BASELINE_CITE_RE.search(qt)
+                    and _THIRD_PARTY_FINDING_PROSE_RE.search(qt)
+                    and not _SELF_STUDY_CUE_RE.search(qt)
+                    for qt in q_texts
+                ):
                     advisories.append(
                         f"ATTRIBUTION {claim_id}: basis='measured' quotes third-party citation prose — verify whether basis should be 'cited_prior_work'"
                     )
@@ -2726,18 +2785,22 @@ def _finalize(
         for adv in advisories[:6]:
             print(f"ADVISORY {adv}")
         if not problems:
+            res_sz = res_path.stat().st_size if res_path.is_file() else 0
+            q_brief = ", ".join(f"{a['question_id']}={a['status']}({len(a.get('claims') or [])}c)" for a in answers_out)
+            sync_note = f"synced {legacy_path}" if legacy_written else "primary only"
+            print(f"RECEIPT: result.json={res_sz}B ({sync_note}) | {q_brief} | 0 problems, {len(advisories)} advisories")
             if advisories:
-                print(f"DONE ({len(advisories)} advisory note(s) above; verify if any indicates a missed footnote or wrong basis, else STOP NOW and output compact structured summary)")
+                print(f"DONE ({len(advisories)} advisory note(s) above; fix only if genuine missed footnote or wrong basis, else STOP NOW — no extra ls/python checks — and write your complete structured Chinese answer)")
             else:
-                print("DONE — all deliverables valid & zero open problems. STOP NOW (do NOT re-edit) and output your compact structured Chinese summary.")
+                print("DONE — all deliverables written & verified. STOP NOW (do NOT run extra ls/python checks) and write your complete structured Chinese answer.")
         elif 0 < drafted_q_cnt < len(qids) and not strict:
             rem_q = [q for q in qids if q not in dmap]
             if not draft_probs:
                 print(f"PROGRESS {drafted_q_cnt}/{len(qids)} drafted & CLEAN! Write next draft ({', '.join(rem_q)}) + run `final`.")
             else:
-                print(f"PROGRESS {drafted_q_cnt}/{len(qids)}: fix {len(draft_probs)} issue(s) above (or patch_*.json), then write {', '.join(rem_q)}.")
+                print(f"PROGRESS {drafted_q_cnt}/{len(qids)}: fix {len(draft_probs)} issue(s) above (or patch_<qid>.json), then write {', '.join(rem_q)}.")
         else:
-            print(f"FIX {len(problems)} problem(s) above (edit or write patch_1.json) and re-run `final` (max 2 loops)")
+            print(f"FIX {len(problems)} problem(s) above (edit ans_*.json or write patch_<qid>.json) and re-run `final` (max 2 loops)")
         wrote_list = f"{res_path}, {out_dir / 'answers.md'}, {out_dir / 'evidence_check.json'}, {out_dir / 'evidence-links.csv'}"
         if legacy_written:
             wrote_list += f", {legacy_path}"

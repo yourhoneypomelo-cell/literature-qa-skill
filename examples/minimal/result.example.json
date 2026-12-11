@@ -322,7 +322,12 @@
       }
     ],
     "paragraphs_read": "7/7 non-reference paragraphs",
-    "keyword_searches": [],
+    "keyword_searches": [
+      {
+        "pattern": "72\\s*h|72-hour|seventy-two|industrial\\s+effluent",
+        "hits": 0
+      }
+    ],
     "method": "computed from actual litqa.py read/show/grep execution log",
     "material_warnings": []
   },
@@ -630,13 +635,14 @@
   "recomputations": [
     {
       "id": "R1",
-      "label": "GO-PA water permeance gain",
+      "label": "water permeance gain",
       "formula": "(12.4 - 8.0) / 8.0 * 100",
       "value": 55.0,
       "unit": "%",
       "sources": [
         "P4"
       ],
+      "direction": "base=8 -> new=12.4: increase (new > base)",
       "reported": "55%",
       "delta": 0.0,
       "verdict": "match"
@@ -659,12 +665,12 @@
     "advisories": 0
   },
   "provenance": {
-    "skill": "literature-qa 4.1.0",
+    "skill": "literature-qa 4.2.0",
     "material_files": [
       "case.json"
     ],
     "material_hashes": {
-      "case.json": "3d33cff7502e9096"
+      "case.json": "9cfb84fa6add39c0"
     },
     "source_title": "Graphene Oxide Interfacial Nanochannels in Polyamide Nanofiltration Membranes (Synthetic Demo Paper)",
     "doi": null,
