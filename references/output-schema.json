@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yourhoneypomelo-cell/literature-qa-skill/references/output-schema.json",
-  "title": "Evidence-Anchored Literature QA Result Schema (v5.0.2)",
+  "title": "Evidence-Anchored Literature QA Result Schema (v5.0.3)",
   "type": "object",
   "required": [
     "case_id",

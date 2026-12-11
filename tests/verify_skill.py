@@ -867,17 +867,16 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "5.0.2"', txt)
+        self.assertIn('version: "5.0.3"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
         # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
         self.assertLessEqual(len(txt.encode("utf-8")), 7000)
 
     def test_66_github_url_txt_valid_public_https(self) -> None:
         lines = [ln.strip() for ln in (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
-        self.assertGreaterEqual(len(lines), 2)
+        self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("https://github.com/"))
         self.assertIn("literature-qa-skill", lines[0])
-        self.assertEqual(lines[1], "SKILL.md")
 
     def test_67_all_submission_files_utf8_lf_zero_pycache_zero_secrets(self) -> None:
         secret_re = re.compile(r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|BEGIN (?:RSA|OPENSSH) PRIVATE KEY)")
@@ -1206,11 +1205,12 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             self.assertGreater(len(raw.encode("utf-8")), 90000)
             self.assertGreater(len(raw.splitlines()), 1000, "result.json must ALWAYS stay clean multi-line indent=1")
             res = json.loads(raw)
-            # Top-level flat_claims must NOT duplicate full evidence[] arrays
+            # Top-level flat_claims preserves full verbatim evidence[] alongside location[]
             self.assertTrue(res["claims"])
-            self.assertNotIn("evidence", res["claims"][0])
+            self.assertIn("evidence", res["claims"][0])
+            self.assertTrue(res["claims"][0]["evidence"])
             self.assertIn("location", res["claims"][0])
-            # Full verbatim evidence remains intact in answers[].claims[].evidence[]
+            # Full verbatim evidence also intact in answers[].claims[].evidence[]
             self.assertTrue(res["answers"][0]["claims"][0]["evidence"])
 
     def test_84_adaptive_pace_compact_vs_long_paper_digest(self) -> None:
@@ -1626,7 +1626,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
 
     def test_105_doc_version_and_feature_consistency_across_repo(self) -> None:
         ver = L.VERSION
-        self.assertEqual(ver, "5.0.2")
+        self.assertEqual(ver, "5.0.3")
         must_match_ver = [
             "SKILL.md", "README.md", "SUBMISSION.md", "REVIEWER_GUIDE.md",
             "benchmarks/BENCHMARK.md", "benchmarks/run_ablation.py",
@@ -1636,7 +1636,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             "examples/minimal/case.json", "examples/minimal/run_example.sh",
             "examples/minimal/result.example.json",
         ]
-        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0|4\.2\.0|5\.0\.0|5\.0\.1)\b")
+        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0|4\.2\.0|5\.0\.0|5\.0\.1|5\.0\.2)\b")
         bad_default_auto = re.compile(r"(?:确定性\s*`?AUTO_QUOTE`?\s*零返工|deterministic\s+`?AUTO_QUOTE`?\s+attaching|Default\s+`?final`?\s+auto-attaches)", re.I)
         stale_feat_re = re.compile(r"(?:litqa\.py\s+calc|\brecomputations\b|9-radar|9\s*雷达|MAX_RESULT_BYTES)", re.I)
         for rel in must_match_ver:

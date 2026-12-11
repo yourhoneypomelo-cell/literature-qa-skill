@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""litqa v5.0.2: Lean, evidence-anchored scientific literature QA CLI (Python stdlib only).
+"""litqa v5.0.3: Lean, evidence-anchored scientific literature QA CLI (Python stdlib only).
 
 Subcommands:
   prep     [--input /input] [--case ...] [--work /app/work] [--out /app/output]
@@ -74,7 +74,7 @@ from guardrails import (
     write_text_atomic,
 )
 
-VERSION = "5.0.2"
+VERSION = "5.0.3"
 CHUNK_CHARS = 6800
 CHUNK_BYTES = 7200
 SEG_CHARS = 5800
@@ -1815,7 +1815,7 @@ def _write_evidence_csv(out_dir: pathlib.Path, rows: list[dict[str, Any]]) -> No
 
 def _emit_verify_qa_py(out_dir: pathlib.Path) -> None:
     code = '''#!/usr/bin/env python3
-"""Standalone zero-dependency verifier for literature-qa v5.0.2 deliverables."""
+"""Standalone zero-dependency verifier for literature-qa v5.0.3 deliverables."""
 from __future__ import annotations
 import sys
 sys.dont_write_bytecode = True
@@ -2340,7 +2340,6 @@ def _finalize(
     uncertainties: list[dict[str, Any]] = []
     for a in answers_out:
         for c in a["claims"]:
-            # Compact top-level index (full verbatim evidence[] lives in answers[].claims[].evidence[])
             flat_claims.append({
                 "claim_id": c["claim_id"],
                 "question_id": a["question_id"],
@@ -2350,6 +2349,7 @@ def _finalize(
                 "basis": c["basis"],
                 "source_id": paper_id,
                 "location": [e["paragraph_id"] for e in c["evidence"]],
+                "evidence": c["evidence"],
             })
         for u in a["unanswered_parts"]:
             uncertainties.append({"type": "unanswered", "question_id": a["question_id"], "part": u.get("part"), "item": u.get("text"), "reason": u.get("reason")})

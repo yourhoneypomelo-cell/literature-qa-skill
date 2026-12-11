@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v5.0.2.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v5.0.3.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers

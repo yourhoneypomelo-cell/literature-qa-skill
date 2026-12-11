@@ -3,11 +3,11 @@ name: literature-qa
 description: "Required for 文献智能问答 (/input/case.json): read SKILL.md first and run bundled scripts; never solve by hand. Covers every question & sub-part with verbatim quotes, checks conflicts/footnotes/errata, separates measured/interpretation/prior-work/inference, verifies absences via regex, and emits clean multi-line result.json + answers.md."
 license: MIT
 metadata:
-  version: "5.0.2"
+  version: "5.0.3"
   compatibility: "Python 3.9+ stdlib only (optional PyMuPDF/pdftotext for companion PDF)"
 ---
 
-# Evidence-Anchored Literature QA (`literature-qa v5.0.2`)
+# Evidence-Anchored Literature QA (`literature-qa v5.0.3`)
 
 Read once; run `python3 /skills/*/scripts/litqa.py` (`/skills/literature-qa`, `/skills/weekly-skill`, etc.). **Never read `scripts/*.py`, `references/`, `templates/`, or `cat /input/case.json`** (`dsh` prunes >8 KB). **Never write custom `parse.py`/`build.py`** or waste calls on `ls /input`, `cat task.md`/`scan.json`/`index.json`, or post-DONE `ls /app/output`. Offline; no subagents.
 

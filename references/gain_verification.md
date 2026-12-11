@@ -1,4 +1,4 @@
-# Gain Verification & Fair Baseline Comparison Protocol (`literature-qa v5.0.2`)
+# Gain Verification & Fair Baseline Comparison Protocol (`literature-qa v5.0.3`)
 
 This document defines how to verify quality, efficiency, and verifiability gains of `literature-qa` against a no-skill whiteboard baseline under identical runtime constraints.
 
@@ -6,7 +6,7 @@ This document defines how to verify quality, efficiency, and verifiability gains
 
 Run the **same model**, **same input package** (`/input/case.json` + companion files), **same sandbox**, and **same budget** (64 requests, 16,384 output tokens incl. reasoning, 900 s, offline) in two isolated arms:
 - **Whiteboard baseline**: receives only `/input/` and the task prompt (no skill files or scripts).
-- **Skill arm**: mounts `literature-qa v5.0.2` at `/skills/literature-qa` (or `/skills/weekly-skill`).
+- **Skill arm**: mounts `literature-qa v5.0.3` at `/skills/literature-qa` (or `/skills/weekly-skill`).
 
 Use held-out scientific papers not used during development. Official competition scores are determined solely by the platform's hidden Harbor evaluation suite.
 

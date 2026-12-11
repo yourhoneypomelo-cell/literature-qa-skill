@@ -1,4 +1,4 @@
-# 参赛提交说明 — `literature-qa` v5.0.2（阅读 04 · 文献智能问答 Skill）
+# 参赛提交说明 — `literature-qa` v5.0.3（阅读 04 · 文献智能问答 Skill）
 
 ## 1. 好任务：瞄准基础 Agent 在论文问答中的 6 类高频硬伤
 
@@ -10,7 +10,7 @@
 5. **心算衍生数值/方向极性出错**（如 `IC50`/`EC10`/耗时越小越优被说反），或把作者推测、引述前人结果混作本论文实测、用未检索的“未报告”遮盖正文已有事实；
 6. **后期修改误损草稿覆盖前序干净结果**，或因重复嵌套/单行压缩导致 `result.json` 可读性与可核验性下降。
 
-## 2. 好作品：`literature-qa v5.0.2` 六大精简高纯机制
+## 2. 好作品：`literature-qa v5.0.3` 六大精简高纯机制
 
 纯 Python 3.9+ 标准库实现（零外部运行时依赖，双核心脚本 `scripts/litqa.py` + `scripts/guardrails.py`）：
 
@@ -21,8 +21,8 @@
 5. **行隔离 + 结构引用感知的无损引文对齐 + 严格 `QUOTE` 守卫**：
    - `L1_exact` + 索引映射 `L2_norm` 自动对齐上标/LaTeX 符号（`cm^2`→`cm²`、`10^-3`→`10⁻³`）并切回原文逐字子串；将多片段省略短引 `"frag1 ... frag2"`（`L4_elided`）自动展开为纯连续原文短引（`L1_elided_part`），过滤 Markdown 表格分隔符 `--- | ---`；
    - 升级行隔离 `L5_fuzzy` 模糊回贴：单行引文绝不跨 `\n` 串入相邻表行，同时屏蔽文内文献号/公式编号（`[12]`、`Eq. (2)`、`Table 1`）后再校验全部测量数值（表格行严格要求测量数多重集完全相等），兼顾零误杀与零串行；配合双侧数字边界守卫（拦截 `50` 伪匹配 `150`）和默认严格 `QUOTE` 阻塞 + 1 行原文定位提示（保留 `--auto-quote` 可选开关）。
-6. **去重洁净多行 JSON + 零误报认识论后审 + 单调原子检查点**：
-   - 移除顶层 `claims` 中对完整 `evidence[]` 的二次重复拷贝（完整逐字证据清晰保留在 `answers[].claims[].evidence[]`，顶层 `claims` 保留轻量 `source_id`/`location[]` 索引），并彻底移除单行 JSON 压缩器，始终稳定输出易于人工与自动审阅的多行 `indent=1` 洁净 `result.json`；
+6. **洁净多行 JSON + 零误报认识论后审 + 单调原子检查点**：
+   - 在 `answers[].claims[]` 与顶层 `claims[]` 中均完整保留经逐字核验的 `evidence[]`（兼顾自动评测脚本与人工双视图核验），并彻底移除单行 JSON 压缩器，始终稳定输出易于人工与自动审阅的多行 `indent=1` 洁净 `result.json`；
    - 内置递归占位符硬拦截（`PLACEHOLDER`，豁免原文 `quote`）、第三人称引述归属提示（`ATTRIBUTION`，对表格行/表注/对照组零误报）与未检索缺口提示（`ABSENCE_UNSEARCHED`）；单调最佳检查点守卫保护已通过的 `/app/output/result.json`；完整原子交付 6 件套并在 `DONE` 输出简洁核验回执后直接交付结构化中文回答。
 
 ## 3. 好效果与可复核验证边界
@@ -33,4 +33,4 @@
 
 ## 4. 公开仓库链接
 
-- GitHub（匿名可访问）：`https://github.com/yourhoneypomelo-cell/literature-qa-skill`（同时按两行格式登记于根目录 `GITHUB_URL.txt`）。
+- GitHub（匿名可访问）：`https://github.com/yourhoneypomelo-cell/literature-qa-skill`（同时登记于根目录单行 `GITHUB_URL.txt`）。

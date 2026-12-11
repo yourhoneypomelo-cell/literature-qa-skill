@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic 14-probe adversarial ablation suite for literature-qa v5.0.2.
+"""Deterministic 14-probe adversarial ablation suite for literature-qa v5.0.3.
 
 Tests every core guardrail on controlled synthetic fault injections (not official
 hidden Harbor cases). Zero external dependencies; runs in < 3 seconds.

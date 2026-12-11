@@ -1,20 +1,20 @@
-# `literature-qa` v5.0.2 — Evidence-Anchored Scientific Literature QA Skill
+# `literature-qa` v5.0.3 — Evidence-Anchored Scientific Literature QA Skill
 
 A lean, zero-dependency, offline-safe Agent Skill (`Python 3.9+` stdlib only) for answering multi-part scientific questions over paragraph-numbered research papers with machine-verified verbatim quotes, 5 high-SNR conflict/table/errata/limitation radars, line-safe & structural-ref-aware fuzzy snapping, strict quote-level numeric grounding with verbatim hints, 4-tier epistemic stratification, adaptive compact/long pacing, and clean multi-line JSON delivery.
 
-- **Version**: `5.0.2`
+- **Version**: `5.0.3`
 - **Target users**: Researchers, literature-review workflows, and autonomous coding/reading agents operating under strict token/step/time budgets (`64 req / 900 s / 16,384 tok / 8,192-byte tool-output pruning`).
 - **Public repository**: `https://github.com/yourhoneypomelo-cell/literature-qa-skill`
 
 ## 1. Key Capabilities & Mechanism
 
-| Pain Point in Plain LLM QA | `literature-qa v5.0.2` Mechanism |
+| Pain Point in Plain LLM QA | `literature-qa v5.0.3` Mechanism |
 |---|---|
 | `SKILL.md` or long papers truncated by 8,192-byte pruners | `SKILL.md` strictly `<= 7.0 KB` UTF-8 (zero Step-1 pruning); `prep` prints `< 6.5 KB` digest with inline `TASK_MD`, `CHUNKS (N)` & adaptive `PACE`; `read 1..N` streams `<= 7.2 KB` UTF-8 chunks (one per call) with 420s pace gating and tamper-proof `read_log.json` coverage |
 | Wasted turns on compact papers or 16k overflow on long papers | Adaptive `PACE`: compact papers (`<= 4` chunks) finish in `12–16` req (1 question/call + `final`, never punting conditions); long papers (`> 4` chunks) finish in `16–24` req via heredoc + `final`, with named per-question `patch_<qid>.json` overrides and monotonic best-checkpoint protection |
 | Subtle table, footnote, errata & missing-equation traps | 5 high-SNR `prep` radars (`scan.json`): `TABLE_NOTE_LINKS`, `ERRATA`, `LIMITATIONS`, `ORPHAN_NUMBERS`, `TABLE_SANITY` (F1 harmonic-mean check), plus `LOST_EQUATION` (`material_limit`) warning; inline `python3 -c` arithmetic inside sweep calls avoids mental math without extra turns |
 | Shifted quotes, superscripts, table-row bleed & unquoted numbers | Lossless L1/L2 grounding (`cm^2`→`cm²`, `10^-3`→`10⁻³`), ordered `"frag1 ... frag2"` expanded to contiguous `L1_elided_part` spans, line-isolated `>= 0.86` fuzzy snapping (structural-ref-aware for `[12]`/`Eq. (2)` while blocking adjacent table-row bleed), double numeric boundary guard (`50 uL` rejected inside `150 uL`), and strict default `QUOTE` blocking with 1-line verbatim hints (plus opt-in `--auto-quote`) |
-| Unverified absences, wrong attribution, or unreadable minified JSON | Re-executes `not_reported[].searched` regex (`ABSENCE_HIT` / `ABSENCE_UNSEARCHED`), checks third-party prose attribution (`ATTRIBUTION` w/ table/baseline zero-FP filter), hard-blocks `TODO/TBD` (`PLACEHOLDER`), keeps top-level `claims` compact (no triple evidence duplication), and always emits clean multi-line `indent=1` `result.json` with `sha256_16` source provenance |
+| Unverified absences, wrong attribution, or unreadable minified JSON | Re-executes `not_reported[].searched` regex (`ABSENCE_HIT` / `ABSENCE_UNSEARCHED`), checks third-party prose attribution (`ATTRIBUTION` w/ table/baseline zero-FP filter), hard-blocks `TODO/TBD` (`PLACEHOLDER`), preserves full verbatim `evidence[]` in both `answers[].claims[]` and top-level `claims[]`, and always emits clean multi-line `indent=1` `result.json` with `sha256_16` source provenance |
 
 ## 2. Quick Start & Minimal Reproducible Demo
 

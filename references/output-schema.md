@@ -1,4 +1,4 @@
-# Input & Output Schema Reference (`literature-qa v5.0.2`)
+# Input & Output Schema Reference (`literature-qa v5.0.3`)
 
 ## 1. Supported Inputs (`/input/`)
 

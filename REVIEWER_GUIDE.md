@@ -1,4 +1,4 @@
-# Reviewer Guide — `literature-qa` v5.0.2
+# Reviewer Guide — `literature-qa` v5.0.3
 
 ## 1. Architecture & File Map
 
@@ -14,7 +14,7 @@
 | `examples/minimal/` | Self-contained 8-paragraph synthetic paper + 3 Chinese questions + 1-command demo `run_example.sh` + watermarked multi-line `result.example.json` |
 | `benchmarks/run_ablation.py` | 14 deterministic adversarial fault-injection probes |
 | `tests/verify_skill.py` | 109 unit, E2E & doc-consistency regression tests (offline, Linux/Windows/C-locale compatible) |
-| `GITHUB_URL.txt` | 2-line public anonymous-accessible GitHub repo URL + `SKILL.md` entry path |
+| `GITHUB_URL.txt` | Public anonymous-accessible GitHub repository URL |
 
 ## 2. Quick Independent Verification Commands
 
