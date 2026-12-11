@@ -1,0 +1,55 @@
+{
+  "question_id": "Q1",
+  "status": "answered",
+  "answer": "(a) 在 0.6 MPa、25 °C、pH 7.0、1000 mg/L Na2SO4、错流速度 0.25 m/s 的 2 h 标准测试条件下（n = 3 均值 ± SD），0.05 wt% GO-PA 膜水渗透率为 12.4 ± 0.5 LMH/bar，原始 PA 对照膜为 8.0 ± 0.4 LMH/bar；按原文均值计算，绝对提升 4.4 LMH/bar，相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +55.0%。(b) 作者推测渗透率提升可能源于 GO 与聚酰胺界面形成的额外亲水纳米通道（属作者机理解释，非直接实测证实）。",
+  "conditions": [
+    "跨膜压 0.6 MPa、温度 25 °C、pH 7.0、1000 mg/L Na2SO4 单盐进料液、错流速度 0.25 m/s",
+    "测试时长 2 h，n = 3 独立膜试样均值 ± SD（见 Table 1 表注 P5）"
+  ],
+  "claims": [
+    {
+      "part": "a",
+      "text": "在 0.6 MPa、25 °C、pH 7.0、1000 mg/L Na2SO4、0.25 m/s、2 h 测试条件下（n = 3），原始 PA 膜水渗透率为 8.0 ± 0.4 LMH/bar，0.05 wt% GO-PA 膜为 12.4 ± 0.5 LMH/bar。",
+      "basis": "measured",
+      "evidence": [
+        {
+          "paragraph_id": "P2",
+          "quote": "Cross-flow nanofiltration performance was evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0 using 1000 mg/L Na2SO4 feed solution at a cross-flow velocity of 0.25 m/s."
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "Pristine PA | 8.0 ± 0.4 | 97.6 ± 0.4"
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+        }
+      ],
+      "refs": ["P5:1"]
+    },
+    {
+      "part": "a",
+      "text": "按 Table 1 均值计算，0.05 wt% GO-PA 较原始 PA 渗透率绝对增加 4.4 LMH/bar，相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +55.0%。",
+      "basis": "reader_inference",
+      "evidence": [
+        {
+          "paragraph_id": "P4",
+          "quote": "Pristine PA | 8.0 ± 0.4 | 97.6 ± 0.4"
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+        }
+      ]
+    },
+    {
+      "part": "b",
+      "text": "作者认为渗透率提高可能源于 GO-聚酰胺界面处形成的额外亲水纳米通道。",
+      "basis": "author_interpretation",
+      "refs": ["P6:1"]
+    }
+  ],
+  "not_reported": [],
+  "unanswered_parts": [],
+  "conflicts": []
+}

@@ -1,0 +1,63 @@
+{
+  "question_id": "Q1",
+  "status": "answered",
+  "answer": "(a) 在 0.6 MPa、25 °C、pH 7.0、1000 mg/L Na2SO4 条件下（n = 3 均值 ± SD），0.05 wt% GO-PA 膜渗透率为 12.4 ± 0.5 LMH/bar，高于原始 PA 对照膜（8.0 ± 0.4 LMH/bar）；（按原文计算）绝对增加 4.4 LMH/bar，相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +55.0%。(b) 作者认为渗透率提升归因于氧化石墨烯片层引入的额外纳米水通道；该论断属作者机理解释而非直接通道成像实测。",
+  "conditions": [
+    "测试条件：0.6 MPa 跨膜压、25 °C、pH 7.0、1000 mg/L Na2SO4 进料液",
+    "统计口径：n = 3 次独立膜试样，结果以均值 ± SD 报告（见 Table 1 表注 P5）"
+  ],
+  "claims": [
+    {
+      "part": "a",
+      "text": "在 0.6 MPa、25 °C、pH 7.0 及 1000 mg/L Na2SO4 条件下（n = 3），原始 PA 膜水渗透率为 8.0 ± 0.4 LMH/bar，0.05 wt% GO-PA 膜为 12.4 ± 0.5 LMH/bar。",
+      "basis": "measured",
+      "evidence": [
+        {
+          "paragraph_id": "P2",
+          "quote": "Cross-flow filtration was evaluated at 0.6 MPa, 25 °C, and pH 7.0 using 1000 mg/L Na2SO4 feed."
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "Pristine PA | 8.0 ± 0.4 | 97.6 ± 0.4"
+        },
+        {
+          "paragraph_id": "P5",
+          "quote": "Table 1 note: Values represent mean ± SD across n = 3 independent membrane coupons."
+        }
+      ]
+    },
+    {
+      "part": "a",
+      "text": "按原文 Table 1 均值计算，0.05 wt% GO-PA 较原始 PA 绝对提升 4.4 LMH/bar，相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +55.0%。",
+      "basis": "reader_inference",
+      "evidence": [
+        {
+          "paragraph_id": "P4",
+          "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "Pristine PA | 8.0 ± 0.4 | 97.6 ± 0.4"
+        }
+      ]
+    },
+    {
+      "part": "b",
+      "text": "作者认为渗透率提高可能源于 GO 纳米片界面形成的额外纳米水传输通道。",
+      "basis": "author_interpretation",
+      "evidence": [
+        {
+          "paragraph_id": "P6",
+          "quote": "The higher permeance may stem from additional nanochannels created at the GO-polyamide interface."
+        }
+      ]
+    }
+  ],
+  "not_reported": [],
+  "unanswered_parts": [],
+  "conflicts": []
+}

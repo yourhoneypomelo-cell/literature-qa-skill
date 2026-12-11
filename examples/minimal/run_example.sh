@@ -1,36 +1,20 @@
-#!/usr/bin/env sh
-# 最小可运行示意脚本（在临时目录执行 inspect -> build -> check，不修改源目录文件）
-# 本示例仅用于演示接口契约与完整工作流，不代表正式评测案例或成绩。
-set -eu
+#!/usr/bin/env bash
+# Offline reproducible minimal demo for literature-qa v3.0.0 (synthetic case, not official benchmark).
+set -euo pipefail
 
-SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-SKILL_ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
-LITQA="$SKILL_ROOT/scripts/litqa.py"
-if command -v python3 >/dev/null 2>&1; then
-  PYTHON_BIN=python3
-else
-  PYTHON_BIN=python
-fi
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
 
-WORKDIR="${TMPDIR:-/tmp}/litqa_minimal_example"
-mkdir -p "$WORKDIR"
+OUT="$WORK/output"
+python3 "$ROOT/scripts/litqa.py" prep --input "$HERE" --case "$HERE/case.json" --work "$WORK/work" --out "$OUT"
+python3 "$ROOT/scripts/litqa.py" read 1 --work "$WORK/work"
+python3 "$ROOT/scripts/litqa.py" grep "72\\s*h|72-hour|seventy-two|industrial\\s+effluent" --work "$WORK/work"
 
-echo "=== [1/3] inspect ==="
-"$PYTHON_BIN" "$LITQA" inspect \
-  --case "$SCRIPT_DIR/case.json" \
-  --draft "$WORKDIR/skeleton.json" \
-  --state "$WORKDIR/state.json"
+cp "$HERE/ans_1.json" "$HERE/ans_2.json" "$HERE/ans_3.json" "$WORK/work/litqa/"
+python3 "$ROOT/scripts/litqa.py" final --work "$WORK/work" --out "$OUT" --strict
+python3 "$ROOT/scripts/litqa.py" check --work "$WORK/work" --out "$OUT"
+python3 "$OUT/verify_qa.py" --result "$OUT/result.json"
 
-echo "=== [2/3] build ==="
-"$PYTHON_BIN" "$LITQA" build \
-  --case "$SCRIPT_DIR/case.json" \
-  --draft "$SCRIPT_DIR/draft.json" \
-  --out "$WORKDIR/result.json" \
-  --state "$WORKDIR/state.json"
-
-echo "=== [3/3] check ==="
-"$PYTHON_BIN" "$LITQA" check \
-  --case "$SCRIPT_DIR/case.json" \
-  --result "$WORKDIR/result.json"
-
-echo "Minimal illustrative example passed. Output saved to: $WORKDIR/result.json"
+echo "DEMO OK: $OUT/result.json verified cleanly."

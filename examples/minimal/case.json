@@ -1,53 +1,67 @@
 {
-  "case_id": "example-membrane-01",
-  "paper_id": "EX-MEM-2025",
-  "material_version": "v1",
-  "task": "仅依据给定英文论文段落回答下列中文问题，逐题给出可定位的原文依据、成立条件与未完成部分（本用例为自拟最小示意案例）。",
+  "case_id": "DEMO-MEMBRANE-01",
+  "paper_id": "SYNTH-2026-GOPA-001",
+  "material_version": "synthetic-demo-v1",
+  "title": "Graphene Oxide Interfacial Nanochannels in Polyamide Nanofiltration Membranes (Synthetic Demo Paper)",
+  "task_instruction": "仅依据本合成示例论文段落逐题回答，保留数值、单位、条件与出处，演示 literature-qa v3.0.0 接口（非正式评测案例）。",
+  "paragraph_manifest": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"],
+  "questions": [
+    {
+      "question_id": "Q1",
+      "question": "在标准测试条件下，0.05 wt% GO-PA 膜相对原始 PA 膜的水渗透率提升了多少？作者如何解释该提升机理？"
+    },
+    {
+      "question_id": "Q2",
+      "question": "摘要与正文表 1 在 Na2SO4 截留率数值上是否存在差异？并说明论文引述的前人同类膜渗透率基线是多少？"
+    },
+    {
+      "question_id": "Q3",
+      "question": "论文是否测试了该膜在真实工业印染废水中的长期抗污染稳定性（如 72 小时以上）？"
+    }
+  ],
   "paragraphs": [
     {
       "paragraph_id": "P1",
       "section": "Abstract",
-      "text": "Graphene-oxide-modified polyamide (GO-PA) nanofiltration membranes were evaluated at 0.6 MPa for divalent salt removal."
+      "text": "Incorporating 0.05 wt% graphene oxide (GO) into polyamide (PA) nanofiltration membranes increased pure water permeance from 8.0 to 12.4 LMH/bar while maintaining 98.5% Na2SO4 rejection."
     },
     {
       "paragraph_id": "P2",
       "section": "Methods",
-      "text": "Membrane coupons with an effective area of 12.5 cm^2 (n = 3 independent coupons per group) were compacted for 30 min prior to testing. All standard cross-flow filtration tests were performed at 0.6 MPa, 25 C, and pH 7.0 using a 1000 mg/L Na2SO4 feed solution."
+      "text": "Cross-flow nanofiltration performance was evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0 using 1000 mg/L Na2SO4 feed solution at a cross-flow velocity of 0.25 m/s."
     },
     {
       "paragraph_id": "P3",
       "section": "Results",
-      "text": "Under standard conditions, pure water permeance increased from 8.0 +/- 0.4 LMH/bar for pristine PA to 12.4 +/- 0.5 LMH/bar for 0.05 wt% GO-PA while Na2SO4 rejection remained comparable."
+      "text": "Table 1 summarizes the separation performance of pristine PA and GO-modified membranes under standard cross-flow conditions."
     },
     {
       "paragraph_id": "P4",
-      "section": "Table 1",
-      "text": "Table 1 (standard cross-flow filtration): Pristine PA achieved 8.0 +/- 0.4 LMH/bar permeance and 97.2 +/- 0.3% Na2SO4 rejection; 0.05 wt% GO-PA achieved 12.4 +/- 0.5 LMH/bar and 97.6 +/- 0.2%; 0.10 wt% GO-PA achieved 10.1 +/- 0.6 LMH/bar and 94.8 +/- 0.5%*."
+      "section": "Results",
+      "kind": "table",
+      "text": "Table 1. Separation performance of PA and GO-PA membranes.\nMembrane | Permeance (LMH/bar) | Na2SO4 Rejection (%)\nPristine PA | 8.0 ± 0.4 | 97.6 ± 0.4\n0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
     },
     {
       "paragraph_id": "P5",
-      "section": "Table 1 Note",
-      "text": "*Table 1 Note: Values are mean +/- SD across n = 3 coupons measured at 0.6 MPa and 25 C; for 0.10 wt% GO-PA, partial nanosheet agglomeration was observed by SEM and may create non-selective defects."
+      "section": "Results",
+      "kind": "footnote",
+      "text": "Table 1 note: Values represent mean ± SD across n = 3 independent membrane coupons tested for 2 h."
     },
     {
       "paragraph_id": "P6",
       "section": "Discussion",
-      "text": "The authors attribute the higher permeance of 0.05 wt% GO-PA to increased surface hydrophilicity (water contact angle decreased from 64 deg to 43 deg) and interlayer water nanochannels."
+      "text": "The higher permeance may stem from additional hydrophilic nanochannels formed at the GO-polyamide interface. By comparison, prior work by Lin et al. (2024) reported 9.6 LMH/bar for amine-functionalized GO-PA membranes under 0.6 MPa."
     },
     {
       "paragraph_id": "P7",
       "section": "Limitations",
-      "text": "Long-term fouling resistance beyond 24 h and chemical cleaning stability with NaOCl were not measured in this study."
-    }
-  ],
-  "questions": [
-    {
-      "question_id": "Q1",
-      "question": "在标准错流测试条件下，0.05 wt% GO-PA 膜相比原始 PA 膜的纯水渗透率提高了多少（含相对增幅）？作者如何解释该提升？"
+      "text": "All filtration runs were limited to 2 h synthetic single-salt feeds; long-term fouling resistance and performance in real textile wastewater were not measured in this study."
     },
     {
-      "question_id": "Q2",
-      "question": "当 GO 负载量增至 0.10 wt% 时膜性能如何变化？此外，该膜在超过 24 小时长期运行及次氯酸钠（NaOCl）化学清洗下的稳定性指标分别是多少？"
+      "paragraph_id": "P8",
+      "section": "References",
+      "kind": "reference",
+      "text": "[1] Lin, H. et al. Amine-functionalized GO-PA membranes. J. Membr. Sci. 2024, 690, 122101."
     }
   ]
 }

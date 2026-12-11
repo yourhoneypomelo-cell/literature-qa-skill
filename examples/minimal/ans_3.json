@@ -1,0 +1,41 @@
+{
+  "question_id": "Q3",
+  "status": "answered",
+  "answer": "论文未测试该膜在真实工业印染废水中的长期抗污染稳定性。Limitations 段（P7）明确说明全部过滤测试仅限于 2 h 的合成单盐进料液，未测定长期抗污染性能及真实印染废水中的表现；全篇正则检索未见 72 h 相关实验记录。",
+  "conditions": [
+    "全部过滤实验仅在 2 h 合成单盐进料液下完成（P7）"
+  ],
+  "claims": [
+    {
+      "part": "a",
+      "text": "论文明确声明全部过滤运行限于 2 h 合成单盐进料，未测量长期抗污染性能及真实印染废水中的表现。",
+      "basis": "measured",
+      "evidence": [
+        {
+          "paragraph_id": "P7",
+          "quote": "All filtration runs were limited to 2 h synthetic single-salt feeds; long-term fouling resistance and performance in real textile wastewater were not measured in this study."
+        }
+      ]
+    },
+    {
+      "part": "a",
+      "text": "基于全篇检索核查，论文未报告 72 小时以上真实工业印染废水稳定性数据。",
+      "basis": "reader_inference",
+      "evidence": [
+        {
+          "paragraph_id": "P7",
+          "quote": "long-term fouling resistance and performance in real textile wastewater were not measured in this study."
+        }
+      ]
+    }
+  ],
+  "not_reported": [
+    {
+      "part": "a",
+      "item": "72 h+ long-term fouling stability test in real industrial textile wastewater",
+      "searched": "72\\s*h|72-hour|seventy-two|industrial\\s+effluent"
+    }
+  ],
+  "unanswered_parts": [],
+  "conflicts": []
+}

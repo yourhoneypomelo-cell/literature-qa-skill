@@ -1,60 +1,33 @@
-# 理工科文献问答领域阅读不变量（Domain Reading Invariants）
+# Domain Rules — Evidence-Anchored Scientific Literature QA (`v3.0.0`)
 
-本文档沉淀多学科科研文献问答中的高频漏判点与证据核查不变量，覆盖通用科研规范及三大典型理工科领域，既作为 `literature-qa` v2.2.0 的边界参考，也可随业务扩展至其他学科。
+This reference supplements `SKILL.md` for human reviewers and offline auditing. During live Harbor execution, `SKILL.md` already contains all mandatory rules.
 
----
+## 1. Epistemic Stratification (`basis` → `kind`)
 
-## 1. 通用跨学科不变量（Universal Invariants）
+Every claim in `answers[].claims[]` declares an explicit `basis`, which `scripts/litqa.py final` deterministically maps to the schema-level `kind` enum (`reported` | `inferred`):
 
-1. **表格与表注强制联动**：读任何表格数值时，必须同步核对行标题、列标题、公共单位与数量级倍乘（如 `×10^-3`、`kPa` vs `MPa`）、脚标符号（`*`、`†`、`a, b`）、统计口径（`mean ± SD` vs `mean ± SE` vs `median [IQR]`）及样本量 `n`。
-2. **图与图注强制联动**：离线文本不含图像像素，凡引用与图相关的结论，必须核对正文与图注中的坐标轴单位、对数刻度、误差棒定义及测试子条件；未在文字或图注中写明的数据不得凭空读图估计。
-3. **显式勘误（Erratum）vs 内部冲突（Conflict）**：
-   - 仅当原文或勘误段**明确指代**某表/某段旧值并给出更正值时，采用更正值，并同时引用原出处与勘误出处。
-   - 若摘要、正文、表格或不同章节在**相同口径**下报告了互不兼容的数值或结论且无显式勘误，严禁自行取舍；须并列双方数值、条件与 `paragraph_id`，将未决差异写入 `unanswered_parts`。
-4. **相关性、时序性与因果性边界**：
-   - 相关性（correlation / `R^2` / `p` 值）、共现或时间先后顺序本身仅支持“关联”或“次序”，不能单独证明因果机制。
-   - 缺乏对照干预、消融或直接机理测量证据时，须将作者的机制解释标注为“作者认为/推测……（`reported`）”，必要时另用 `inferred` 说明因果证据边界。
-5. **“明确未测” vs “未提及”**：
-   - **明确未测（Explicitly Not Measured）**：论文明确陈述未进行某测试/实验（如 `not measured`、`beyond the scope`、`left for future work`）。引用该原句即可证实未测事实；若问题索要具体测量数值，则将缺值列入 `unanswered_parts`。
-   - **未提及（Not Mentioned）**：切勿仅凭一次关键词检索零命中就断言未提及；必须在未筛选相关章节中复核同义词、缩写及表注后再说明材料未报告。
+| `basis` | Mapped `kind` | Meaning & Mandatory Phrasing |
+|---|---|---|
+| `measured` | `reported` | Direct experimental measurement, table entry, experimental design fact, or explicit non-measurement reported by the paper. Copy numbers, units, ± spreads, `n`, `p`, and comparators verbatim. |
+| `author_interpretation` | `reported` | Authors' proposed mechanism, explanation, attribution, or recommendation. Must be attributed explicitly in Chinese ("作者认为/推测/归因于...") while preserving hedging ("may/suggest" → "可能/表明"). |
+| `cited_prior_work` | `reported` | Numerical benchmark or statement attributed by the paper to another study. Must state "作者引述前人研究..." so it is never confused with the paper's own measurements. |
+| `reader_inference` | `inferred` | Any derived calculation (difference, percentage drop, fold change, ratio), cross-section synthesis, causal-boundary critique, or absence conclusion backed by `grep`. Always state the formula or premise explicitly. |
 
----
+## 2. No Passive-in-Quote & Self-Contained Answers
 
-## 2. 材料与机械制造（Materials & Mechanical Engineering）
+- **No Passive-in-Quote**: Every fact that changes correctness or scope—distractor exclusion, surface/hardware/batch/temperature/time conditions, unaffected scope of an erratum, limitation bounds, and author attribution—must appear explicitly in Chinese inside `answer`, `conditions[]`, or `claims[].text`. Never rely on an attached English quote to implicitly convey omitted conditions.
+- **Per-Question Self-Containment**: Each question's `claims[].evidence` must be independently verifiable if all other questions are hidden. Reuse shared footnotes/conditions across questions (via direct quotes or `@group` refs).
 
-审阅材料制备、微观组织与力学/服役性能论文时，以下条件常决定结论是否成立，须优先核查并写入 `conditions`：
+## 3. Tables, Footnotes, Errata & Arithmetic Consistency
 
-- **试样取向与各向异性**：增材制造（LPBF/SLM/DED/WAAM）或轧制/锻造材料必须区分构建方向（building direction, BD / vertical / Z）与横向/水平方向（horizontal / XY / RD / TD / ND）。
-- **加工与热处理状态**：区分打印态（as-built / as-deposited）、铸态（as-cast）、退火（annealed）、固溶+时效（T6 / solution-treated & aged，含温度与保温时间）及热等静压（HIP）。
-- **力学测试参数与指标定义**：
-  - 区分屈服强度（YS / 0.2% offset）、抗拉强度（UTS）、断后伸长率（EL）、断面收缩率、硬度（HV/HRC）与断裂韧性（$K_{IC}$）；区分工程应力-应变与真应力-应变。
-  - 保留测试温度（室温 RT vs 高温）、应变率（$\dot{\varepsilon}$）、疲劳载荷比 $R$、循环频率与试样标准/标距（ASTM/ISO）。
-- **离散度与样本量**：保留 `± SD` / 区间范围与重复试样数 `n`；警惕摘要仅报最高单值而表格给出均值 ± 标准差的情形。
-- **微观表征边界**：区分局部高倍电镜观察（SEM/TEM/EBSD 局部视场）与宏观统计定量（XRD 相含量、阿基米德密度 vs 图像孔隙率）。
+- **Bi-directional Table↔Footnote Pairing**: Whenever citing a numerical result from `Table N`, cite both the table row/paragraph and any linked footnote/unit/sample-size note flagged by `WATCH TABLE_NOTE_LINKS`.
+- **Errata**: Adopt a corrected value only when an explicit erratum targets the original value; cite both the original paragraph/table and the erratum paragraph, noting what changed and what remains unaffected.
+- **Arithmetic & Cross-Section Conflicts**: Recompute stated derived metrics (drop %, ratio, fold change, harmonic-mean F1 from Precision/Recall) and inspect `CHECK ORPHAN_NUMBERS` / `CHECK TABLE_SANITY`. When two locations disagree without an explicit erratum, record both verbatim quotes in `conflicts[]`, prefer the primary Table/Methods value with explicit justification, and never present disputed values as undisputed fact.
+- **Question Premise Check**: If a question attributes a claim to a specific section (e.g., "摘要中称..."), verify with `grep`. If the premise does not hold, state clearly what that section actually says with a verbatim quote.
 
----
+## 4. Honest Statuses & Absence Verification
 
-## 3. 计算机与机器学习（Computer Science & Machine Learning）
-
-审阅系统性能、算法架构与模型评估论文时，须重点核查以下口径陷阱：
-
-- **硬件、软件与数值精度**：GPU/CPU 型号与卡数、计算与存储精度（FP32/FP16/BF16/INT8/INT4）、通信拓扑、框架或内核版本（如 FlashAttention、TensorRT-LLM、vLLM）。
-- **延迟与吞吐指标拆分**：严格区分首字延迟（prefill / TTFT）、逐 token 解码延迟（decode / TPOT / ITL）与端到端吞吐（tokens/s、req/s）；必须同步保留 `batch size`、输入/输出序列长度（context length）与并发度。
-- **主表均值 vs 分项与消融设定**：核对报告提升是全部基准的宏平均（headline average）还是单一数据集/子集；注意消融实验（ablation）往往使用更小模型、更短步数或子集数据，不可与主实验条件混为一谈。
-- **成本阶段区分**：区分一次性离线成本（预训练、微调、量化校准 calibration、索引构建）与在线推理延迟、显存峰值（peak VRAM）或 FLOPs。
-- **评估协议与基线公平性**：核对 zero-shot vs few-shot、pass@1 vs pass@k、解码策略（greedy vs sampling）、随机种子数，以及论文是否按统一环境重跑基线（抑或直接转引他文不同设定下的数字）。
-
----
-
-## 4. 环境工程与光催化（Environmental Engineering & Photocatalysis）
-
-审阅污染物降解、光催化材料与水处理论文时，须重点核查以下过程与安全边界：
-
-- **暗吸附平衡与光催化净降解分离**：区分暗反应阶段（dark adsorption equilibrium，时长与吸附去除率）与开灯后的光催化降解率；核对表观一级速率常数 $k_{\text{app}}$ 的拟合时间区间、初始基准（$C_0$ 还是暗平衡后 $C_{\text{eq}}$）与决定系数 $R^2$。
-- **光源与光谱条件**：保留光源类型（氙灯 Xe lamp、LED、模拟太阳光）、功率或辐照度（mW/cm²）及截止滤光片波长（如 $\lambda \ge 420\text{ nm}$ 可见光 vs 全光谱 vs 紫外光）。
-- **反应体系与水质基质**：保留催化剂投加量（g/L）、目标污染物名称与初始浓度（mg/L 或 μM）、溶液初始与过程 pH、反应温度、通气/除氧条件（空气、$\text{O}_2$、$\text{N}_2$/Ar 吹扫）及水体基质（去离子水 vs 共存离子/腐殖酸/实际废水）。
-- **活性物种猝灭（Scavenger）与机理推断边界**：
-  - 常见猝灭剂（如 EDTA-2Na/AO、IPA/TBA、BQ/p-BQ、$\text{AgNO}_3$、L-histidine/FFA）在复杂体系中存在选择性局限或副反应；应准确区分猝灭剂加入后的**实测抑制率**（`reported`）、ESR/EPR 自旋捕集信号（`reported`）与作者据此推出的**主导自由基及电子转移路径**（作者解释，须写“作者认为/推测……”）。
-- **循环稳定性、浸出与完全矿化/毒性**：
-  - 循环实验（如 4–5 cycles）中去除率保持并不能自动证明零失活、无金属浸出或污染物已完全矿化；须分别核查金属离子浸出（ICP-OES/ICP-MS）、总有机碳（TOC）矿化率、中间产物鉴定（LC-MS）与生态毒性评估（ECOSAR/生物测试）。
-  - 若论文明确未测 TOC、离子浸出、长期连续运行或实际废水基质，须引用原句并在结论边界与 `unanswered_parts` 中清晰标出。
+- `answered`: Every sub-question `(a)(b)...` is addressed with verified evidence. Documented "not reported" answers backed by `not_reported[].searched` regex count as valid answers when the question asks whether X was reported/performed.
+- `partial`: At least one sub-question remains open (missing value, truncated input / `paragraph_manifest` gap, unresolved conflict, or unverified quote). Every open item must appear in `unanswered_parts[]` with an explicit reason.
+- `insufficient_evidence`: The supplied material does not address the question at all; list checked scope in `unanswered_parts[]` and `not_reported[]`.
+- `input_error`: Missing/unreadable `case.json`, zero paragraphs, or unreadable companion document. Never fabricate answers or citations.

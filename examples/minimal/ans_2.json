@@ -1,0 +1,70 @@
+{
+  "question_id": "Q2",
+  "status": "answered",
+  "answer": "(a) 存在数值差异：摘要（P1）声称 0.05 wt% GO-PA 膜的 Na2SO4 截留率为 98.5%，而正文 Table 1（P4，n = 3 均值 ± SD，2 h，见 P5）实测报告为 98.1 ± 0.3%；按原文计算两者相差 0.4 个百分点，应以带误差项与样本量的主表 Table 1 数据（98.1 ± 0.3%）为准并明确标注该冲突。(b) 讨论段（P6）引述前人 Lin et al. (2024) 的研究基线：氨基功能化 GO-PA 膜在 0.6 MPa 下的渗透率为 9.6 LMH/bar。",
+  "conditions": [
+    "Table 1 截留率口径为 n = 3 独立试样 2 h 测试均值 ± SD（P5）",
+    "9.6 LMH/bar 为作者引述前人 Lin et al. (2024) 在 0.6 MPa 下的基线结果，非本论文实测"
+  ],
+  "claims": [
+    {
+      "part": "a",
+      "text": "摘要写 0.05 wt% GO-PA 的 Na2SO4 截留率为 98.5%，而 Table 1（n = 3，2 h）报告为 98.1 ± 0.3%。",
+      "basis": "measured",
+      "evidence": [
+        {
+          "paragraph_id": "P1",
+          "quote": "while maintaining 98.5% Na2SO4 rejection."
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+        }
+      ],
+      "refs": ["P5:1"]
+    },
+    {
+      "part": "a",
+      "text": "按两处原文数值计算，摘要（98.5%）与 Table 1（98.1%）存在 98.5% - 98.1% = 0.4 个百分点的差异，应优先采用带误差与样本量的主表数据并披露该冲突。",
+      "basis": "reader_inference",
+      "evidence": [
+        {
+          "paragraph_id": "P1",
+          "quote": "while maintaining 98.5% Na2SO4 rejection."
+        },
+        {
+          "paragraph_id": "P4",
+          "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+        }
+      ],
+      "refs": ["P5:1"]
+    },
+    {
+      "part": "b",
+      "text": "作者引述前人研究 Lin et al. (2024) 报告氨基功能化 GO-PA 膜在 0.6 MPa 下的渗透率为 9.6 LMH/bar。",
+      "basis": "cited_prior_work",
+      "evidence": [
+        {
+          "paragraph_id": "P6",
+          "quote": "prior work by Lin et al. (2024) reported 9.6 LMH/bar for amine-functionalized GO-PA membranes under 0.6 MPa."
+        }
+      ]
+    }
+  ],
+  "not_reported": [],
+  "unanswered_parts": [],
+  "conflicts": [
+    {
+      "what": "0.05 wt% GO-PA membrane Na2SO4 rejection in Abstract vs Table 1",
+      "a": {
+        "paragraph_id": "P1",
+        "quote": "while maintaining 98.5% Na2SO4 rejection."
+      },
+      "b": {
+        "paragraph_id": "P4",
+        "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3"
+      },
+      "resolution": "Prefer Table 1 (98.1 ± 0.3%, n = 3) as primary measured record while explicitly flagging the Abstract discrepancy (98.5%)."
+    }
+  ]
+}
