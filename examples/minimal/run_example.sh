@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline reproducible minimal demo for literature-qa v4.2.0 (synthetic case, not official benchmark).
+# Offline reproducible minimal demo for literature-qa v5.0.2 (synthetic case, not official benchmark).
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

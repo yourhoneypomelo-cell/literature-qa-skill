@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""litqa v4.2.0: Evidence-anchored scientific literature QA CLI (Python stdlib only).
+"""litqa v5.0.2: Lean, evidence-anchored scientific literature QA CLI (Python stdlib only).
 
 Subcommands:
   prep     [--input /input] [--case ...] [--work /app/work] [--out /app/output]
            Ingest case.json + companion files under /input, validate paragraph manifest,
-           split multi-part questions (a)(b)(c), run 9-radar conflict/table/stat/errata scan
-           (persisted to scan.json), build <=6800-char / <=7200-byte chunks, write early
-           skeleton result.json, print <6.5KB digest with inline chunk map & task notes.
+           split multi-part questions (a)(b)(c), run 5 high-SNR conflict/table/errata/
+           limitation radars (scan.json), build <=6800-char / <=7200-byte chunks, write
+           early skeleton result.json, print <6.5KB digest with TASK_MD, CHUNKS & PACE.
   read     N [M] [--work /app/work] [--force]
            Print reading chunk N (or N..M, strictly <7400 UTF-8 bytes) and log read paragraphs.
            Enforces closed-loop [PACE] hard gate at >=420s if 0 drafts written.
@@ -15,20 +15,16 @@ Subcommands:
   grep     REGEX [--max K] [--work /app/work]
            Smart-case regex search across all paragraphs; capped <7400 UTF-8 bytes; logged.
   scan     [module] [--work /app/work]
-           Inspect full 9-radar pre-screen findings saved in scan.json.
-  calc     (--expr EXPR | --op OP n1 n2 ...) [--base A --new B] [--lower-is-better]
-           [--label L] [--reported R] [--source P1,P2] [--work ...]
-           Logged deterministic AST arithmetic & stdlib scientific stat/direction engine (R1..Rk).
-           Appends to recompute.jsonl and embeds cited R# provenance in result.json + answers.md.
+           Inspect 5-radar pre-screen findings saved in scan.json.
   template [--work /app/work]
            Print compact pre-filled per-question JSON skeleton with exact question_ids & parts.
   final    [--work /app/work] [--out /app/output] [--strict] [--auto-quote] [--force]
            Merge ans_*.json + patch_*.json overrides, expand refs/@groups, run lossless
            verbatim + superscript/LaTeX + '...' elided (expanded to contiguous L1_elided_part)
-           + fuzzy quote grounding, enforce hard QUOTE check (with verbatim hint; opt-in
-           --auto-quote), check placeholders/attribution/absence/conflicts/cited recomputations,
-           guard monotonic best checkpoint & 90KB cap, and atomically write result.json,
-           /app/answers.json, answers.md, evidence_check.json, evidence-links.csv, verify_qa.py.
+           + line-safe fuzzy quote grounding, enforce QUOTE check (with verbatim hint; opt-in
+           --auto-quote), check placeholders/attribution/absence/conflicts, guard monotonic
+           best checkpoint, and atomically write clean multi-line result.json, /app/answers.json,
+           answers.md, evidence_check.json, evidence-links.csv, and verify_qa.py.
   check    [--work /app/work] [--out /app/output] [--result ...]
            Independently verify an existing result.json against index & contract.
 """
@@ -69,8 +65,6 @@ from guardrails import (
     normalize_text,
     read_json_strict,
     read_text_safe,
-    run_scientific_calc,
-    safe_eval_expr,
     scan_placeholders,
     sha256_file,
     source_number_bank,
@@ -80,7 +74,7 @@ from guardrails import (
     write_text_atomic,
 )
 
-VERSION = "4.2.0"
+VERSION = "5.0.2"
 CHUNK_CHARS = 6800
 CHUNK_BYTES = 7200
 SEG_CHARS = 5800
@@ -88,7 +82,6 @@ STDOUT_SAFE_CAP = 7100
 STDOUT_SAFE_BYTES = 7400
 BUDGET_SECONDS = 900
 PACE_GATE_SECONDS = 420
-MAX_RESULT_BYTES = 90000
 
 ID_KEYS = ("paragraph_id", "para_id", "pid", "block_id", "anchor", "table_id", "figure_id", "caption_id", "footnote_id", "erratum_id", "id", "uid", "key")
 TEXT_KEYS = ("text", "paragraph_text", "content", "paragraph", "body", "table_text", "raw", "markdown", "md", "value")
@@ -223,13 +216,6 @@ def _count_work_state(work: str, idx: dict[str, Any] | None = None) -> dict[str,
     n_drafts = 0
     for pat in ("ans_*.json", "Q*.json", "q*.json"):
         n_drafts += len([p for p in wdir.glob(pat) if p.is_file()])
-    n_recalcs = 0
-    rp = wdir / "recompute.jsonl"
-    if rp.is_file():
-        try:
-            n_recalcs = sum(1 for ln in rp.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip())
-        except Exception:
-            pass
     n_q = len(idx["questions"]) if isinstance(idx, dict) and isinstance(idx.get("questions"), list) else 0
     n_body = sum(1 for u in (idx.get("paragraphs") or []) if u.get("role") != "references") if isinstance(idx, dict) else 0
     r_body = 0
@@ -240,7 +226,7 @@ def _count_work_state(work: str, idx: dict[str, Any] | None = None) -> dict[str,
             r_body = sum(1 for u in (idx.get("paragraphs") or []) if u.get("role") != "references" and u.get("id") in rset)
         except Exception:
             pass
-    return {"drafts": n_drafts, "questions": n_q, "read": r_body, "body": n_body, "recalcs": n_recalcs}
+    return {"drafts": n_drafts, "questions": n_q, "read": r_body, "body": n_body}
 
 
 def _clock_line(work: str, idx: dict[str, Any] | None = None) -> str:
@@ -248,8 +234,6 @@ def _clock_line(work: str, idx: dict[str, Any] | None = None) -> str:
     rem = max(0, BUDGET_SECONDS - el)
     st = _count_work_state(work, idx)
     extra = f" | drafts={st['drafts']}/{st['questions']}" if st["questions"] else (f" | drafts={st['drafts']}" if st["drafts"] else "")
-    if st["recalcs"]:
-        extra += f" | recalcs={st['recalcs']}"
     alert = ""
     if el >= 720:
         alert = " !!! FINISH NOW (t>=720s): run final & deliver"
@@ -709,121 +693,18 @@ _CONTROL_CTX_RE = re.compile(
     r"\b(?:control\s+group|baseline|placebo|sham|unmodified|pristine|reference\s+(?:group|device|sample)|counterfactual)\b",
     re.I,
 )
-_KN_PCT_RE = re.compile(r"\b(\d{1,5})\s*/\s*(\d{1,5})\s*\(\s*(\d{1,3}(?:\.\d+)?)\s*%\s*\)")
-_CI95_RE = re.compile(
-    r"(?<![A-Za-z0-9_.])(-?\d+(?:\.\d+)?)\s*\(\s*(?:95%\s*CI|CI\s*95%?)\s*[:=]?\s*(-?\d+(?:\.\d+)?)\s*(?:to|[-–—,])\s*(-?\d+(?:\.\d+)?)\s*\)",
-    re.I,
-)
-_PVAL_RE = re.compile(r"\b[pP]\s*=\s*(\d+(?:\.\d+)?)")
-_SAMPLE_N_RE = re.compile(r"\b[nN]\s*=\s*(\d{1,6})\b")
-_SIG_POS_RE = re.compile(r"\b(?:statistically\s+significant|significantly\s+(?:higher|lower|increased|decreased|improved|reduced)|p\s*<\s*0\.0[015])\b", re.I)
-_SIG_NEG_RE = re.compile(r"\b(?:not\s+statistically\s+significant|no\s+significant\s+(?:difference|effect|change)|non-?significant|p\s*(?:>|>=|=)\s*0\.(?:[1-9]\d*|0[6-9]\d*))\b", re.I)
 _LOST_EQ_RE = re.compile(
     r"(?:(?:Eq(?:uation)?\.?|Formula)\s*\(?\d+\)?\s*[:=]\s*$|\[(?:equation|formula)\s+(?:omitted|missing|unavailable)\]|\?\?\?\s*=\s*\?\?\?)",
     re.I | re.M,
 )
-_ACRONYM_DEF_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9\- ]{6,65}?)\s*\(([A-Z][A-Z0-9]{1,5})\)")
 
 
-def _detect_kn_pct_mismatches(paras: list[dict[str, Any]]) -> list[str]:
-    findings: list[str] = []
-    for u in paras:
-        if u["role"] == "references":
-            continue
-        for m in _KN_PCT_RE.finditer(u["text"]):
-            k, n, stated = int(m.group(1)), int(m.group(2)), float(m.group(3))
-            if n < 5 or k > n or stated <= 0 or stated > 100:
-                continue
-            calc = 100.0 * k / n
-            if abs(calc - stated) > 0.6:
-                findings.append(f"{u['id']}: {k}/{n} stated {stated:g}% (exact {calc:.2f}%)")
-    return findings[:8]
-
-
-def _detect_ci_stat_anomalies(paras: list[dict[str, Any]]) -> list[str]:
-    findings: list[str] = []
-    for u in paras:
-        if u["role"] == "references":
-            continue
-        txt = u["text"]
-        for m in _CI95_RE.finditer(txt):
-            est, lo, hi = float(m.group(1)), float(m.group(2)), float(m.group(3))
-            if lo <= hi and (est < lo - 0.02 or est > hi + 0.02):
-                findings.append(f"{u['id']}: estimate {est:g} outside 95% CI [{lo:g}, {hi:g}]")
-        for pm in _PVAL_RE.finditer(txt):
-            pv = float(pm.group(1))
-            if pv > 1.0:
-                findings.append(f"{u['id']}: implausible p-value p={pv:g} > 1.0")
-    return findings[:8]
-
-
-def _detect_cross_section_diffs(paras: list[dict[str, Any]]) -> list[str]:
-    """Flag Abstract/Conclusion vs Methods/Results N mismatches & significance polarity flips (zero-FP filtered)."""
-    findings: list[str] = []
-    abs_ns: dict[str, str] = {}
-    body_ns: set[str] = set()
-    abs_sig_pos: list[str] = []
-    body_sig_neg: list[str] = []
-    for u in paras:
-        if u["role"] == "references":
-            continue
-        txt = u["text"]
-        sents = _split_spans(txt)
-        for s in sents:
-            if _THIRD_PARTY_CITE_RE.search(s) and not _SELF_STUDY_CUE_RE.search(s):
-                continue
-            if u["role"] in ("abstract", "conclusion"):
-                for nm in _SAMPLE_N_RE.finditer(s):
-                    val = nm.group(1)
-                    if int(val) >= 5:
-                        abs_ns.setdefault(val, u["id"])
-                if _SIG_POS_RE.search(s) and not _SIG_NEG_RE.search(s):
-                    abs_sig_pos.append(u["id"])
-            else:
-                for nm in _SAMPLE_N_RE.finditer(s):
-                    body_ns.add(nm.group(1))
-                if _SIG_NEG_RE.search(s) and not _CONTROL_CTX_RE.search(s):
-                    body_sig_neg.append(u["id"])
-    if body_ns:
-        for nv, apid in abs_ns.items():
-            if nv not in body_ns:
-                findings.append(f"{apid}: sample size N/n={nv} in abstract/conclusion not matched in body N={sorted(body_ns)[:5]}")
-    if abs_sig_pos and body_sig_neg:
-        findings.append(
-            f"polarity check: abstract/conclusion reports significance ({abs_sig_pos[0]}) while body notes non-significant result ({body_sig_neg[0]}) — verify whether same metric/subgroup"
-        )
-    return findings[:6]
-
-
-def _detect_lost_equations_and_acronyms(paras: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+def _detect_lost_equations(paras: list[dict[str, Any]]) -> list[str]:
     lost_eq: list[str] = []
-    acro_map: dict[str, list[tuple[str, str]]] = {}
     for u in paras:
-        if u["role"] == "references":
-            continue
-        txt = u["text"]
-        if _LOST_EQ_RE.search(txt):
+        if u["role"] != "references" and _LOST_EQ_RE.search(u["text"]):
             lost_eq.append(f"{u['id']}: truncated or missing equation text — do not invent formula")
-        for m in _ACRONYM_DEF_RE.finditer(txt):
-            exp_raw = " ".join(m.group(1).strip().split()[-5:])
-            ac = m.group(2)
-            # Only keep expansions whose initials plausibly match the acronym
-            words = [w for w in re.split(r"[\s\-]+", exp_raw) if w and w.lower() not in ("of", "the", "and", "in", "for", "to", "a", "an")]
-            if len(words) < 2:
-                continue
-            initials = "".join(w[0].upper() for w in words[-len(ac) :])
-            if len(initials) >= 2 and initials[:2] == ac[:2]:
-                norm_exp = " ".join(w.lower() for w in words[-len(ac) :])
-                acro_map.setdefault(ac, []).append((norm_exp, u["id"]))
-    acro_conflicts: list[str] = []
-    for ac, defs in acro_map.items():
-        uniq: dict[str, str] = {}
-        for d_txt, pid in defs:
-            uniq.setdefault(d_txt, pid)
-        if len(uniq) >= 2:
-            pairs = [f"'{k}' ({v})" for k, v in list(uniq.items())[:2]]
-            acro_conflicts.append(f"acronym {ac} defined differently: {' vs '.join(pairs)}")
-    return lost_eq[:6], acro_conflicts[:5]
+    return lost_eq[:6]
 
 
 def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
@@ -914,7 +795,6 @@ def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
                     if pid not in table_note_links[tpid]:
                         table_note_links[tpid].append(pid)
 
-    lost_eq, acro_conflicts = _detect_lost_equations_and_acronyms(paras)
     return {
         "tables": table_pids,
         "figures": fig_pids,
@@ -923,11 +803,7 @@ def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
         "limitation_pids": limitation_pids[:10],
         "orphan_numbers": _detect_orphan_numbers(paras),
         "table_sanity": _detect_table_sanity(paras),
-        "kn_pct_mismatches": _detect_kn_pct_mismatches(paras),
-        "ci_stat_anomalies": _detect_ci_stat_anomalies(paras),
-        "cross_section_diffs": _detect_cross_section_diffs(paras),
-        "lost_equations": lost_eq,
-        "acronym_conflicts": acro_conflicts,
+        "lost_equations": _detect_lost_equations(paras),
     }
 
 
@@ -1257,7 +1133,8 @@ def cmd_prep(args: list[str]) -> int:
             for pt in q["parts"]:
                 lines.append(f"    ({pt['part']}) {pt['text']}")
 
-    lines.append("\nSECTION MAP (id range | role | section):")
+    head_lines = list(lines)
+    sec_lines: list[str] = ["\nSECTION MAP (id range | role | section):"]
     sec_rows: list[tuple[str, str, str, str]] = []
     last_key: tuple[str, str] | None = None
     start_id = prev_id = ""
@@ -1272,44 +1149,29 @@ def cmd_prep(args: list[str]) -> int:
         sec_rows.append((start_id, prev_id, last_key[1], last_key[0]))
     for a, b, role, sec in sec_rows[:35]:
         rng = f"{a}..{b}" if a != b else a
-        lines.append(f"  {rng} | {role} | {sec[:64]}")
+        sec_lines.append(f"  {rng} | {role} | {sec[:64]}")
     if len(sec_rows) > 35:
-        lines.append(f"  ... ({len(sec_rows) - 35} more sections)")
+        sec_lines.append(f"  ... ({len(sec_rows) - 35} more sections)")
 
-    lines.append(f"\ntables: {', '.join(watchlist['tables'][:20]) or 'none'}")
-    lines.append(f"figure_captions: {', '.join(watchlist['figures'][:20]) or 'none'}")
+    tail_lines: list[str] = []
+    tail_lines.append(f"\ntables: {', '.join(watchlist['tables'][:20]) or 'none'}")
+    tail_lines.append(f"figure_captions: {', '.join(watchlist['figures'][:20]) or 'none'}")
 
     if watchlist["table_note_links"]:
         pairs = [f"{t}<->{','.join(ns)}" for t, ns in list(watchlist["table_note_links"].items())[:8]]
-        lines.append(f"WATCH TABLE_NOTE_LINKS: {' | '.join(pairs)}")
+        tail_lines.append(f"WATCH TABLE_NOTE_LINKS: {' | '.join(pairs)}")
     if watchlist["errata_pids"]:
-        lines.append(f"WATCH ERRATA: {', '.join(watchlist['errata_pids'])}")
+        tail_lines.append(f"WATCH ERRATA: {', '.join(watchlist['errata_pids'])}")
     if watchlist["limitation_pids"]:
-        lines.append(f"WATCH LIMITATIONS/UNMEASURED: {', '.join(watchlist['limitation_pids'])}")
+        tail_lines.append(f"WATCH LIMITATIONS/UNMEASURED: {', '.join(watchlist['limitation_pids'])}")
     if watchlist["orphan_numbers"]:
-        lines.append("CHECK ORPHAN_NUMBERS (in abstract/conclusion, absent from body — verify conflict/rounding):")
+        tail_lines.append("CHECK ORPHAN_NUMBERS (in abstract/conclusion, absent from body — verify conflict/rounding):")
         for item in watchlist["orphan_numbers"][:5]:
-            lines.append("  " + item)
+            tail_lines.append("  " + item)
     if watchlist["table_sanity"]:
-        lines.append("CHECK TABLE_SANITY (arithmetic inconsistency — verify & record as conflict if relevant):")
+        tail_lines.append("CHECK TABLE_SANITY (arithmetic inconsistency — verify & record as conflict if relevant):")
         for item in watchlist["table_sanity"][:5]:
-            lines.append("  " + item)
-    if watchlist.get("kn_pct_mismatches"):
-        lines.append("CHECK KN_PCT_MISMATCH (k/n vs stated % — verify):")
-        for item in watchlist["kn_pct_mismatches"][:4]:
-            lines.append("  " + item)
-    if watchlist.get("ci_stat_anomalies"):
-        lines.append("CHECK CI_STAT_ANOMALY (estimate outside CI or invalid p):")
-        for item in watchlist["ci_stat_anomalies"][:4]:
-            lines.append("  " + item)
-    if watchlist.get("cross_section_diffs"):
-        lines.append("CHECK CROSS_SECTION_DIFF (abstract/conclusion vs body N or significance):")
-        for item in watchlist["cross_section_diffs"][:4]:
-            lines.append("  " + item)
-    if watchlist.get("acronym_conflicts"):
-        lines.append("CHECK ACRONYM_CONFLICT:")
-        for item in watchlist["acronym_conflicts"][:3]:
-            lines.append("  " + item)
+            tail_lines.append("  " + item)
 
     n_chunks = len(chunks)
     chunk_brief = ", ".join(
@@ -1323,22 +1185,48 @@ def cmd_prep(args: list[str]) -> int:
         try:
             t_raw = re.sub(r"\s+", " ", task_md_path.read_text(encoding="utf-8", errors="replace")).strip()
             if t_raw:
-                lines.append(f"\nTASK_MD: {t_raw[:360]}")
+                tail_lines.append(f"\nTASK_MD: {t_raw[:360]}")
         except Exception:
             pass
-    lines.append(f"\nCHUNKS ({n_chunks}): {chunk_brief}")
-    lines.append(f"READING PLAN: {n_chunks} chunks (<= {CHUNK_CHARS} chars each, refs excluded). Run strictly ONE `read K` per bash call (NEVER chain `read 1; read 2` with `;` or `&&`, or >8KB output gets pruned!).")
-    lines.append(f"SKELETON: {out / 'result.json'} written (status=partial until `final`).")
-    lines.append(_clock_line(work_str, index))
+    tail_lines.append(f"\nCHUNKS ({n_chunks}): {chunk_brief}")
+    if n_chunks <= 4:
+        tail_lines.append(f"PACE: compact paper ({n_chunks} chunks) -> read 1..{n_chunks} (1/call), 1 batched grep/python check, then write 1 question/turn (NEVER parallel ans_1+ans_2 calls!) + final (target 12-16 req; never punt conditions).")
+    else:
+        tail_lines.append(f"PACE: long paper ({n_chunks} chunks) -> read 1..{n_chunks} (1/call, NEVER chain `;`), 1-2 sweeps, then write 1 question/turn (NEVER parallel ans_1+ans_2 calls — 16k limit!) + final (target 16-24 req).")
+    tail_lines.append(f"SKELETON: {out / 'result.json'} written (status=partial until `final`).")
+    tail_lines.append(_clock_line(work_str, index))
 
-    digest_text = "\n".join(lines)
-    if len(digest_text) > STDOUT_SAFE_CAP or len(digest_text.encode("utf-8")) > STDOUT_SAFE_BYTES:
-        tail_note = "\n...(digest trimmed for 8KB safety; full index in /app/work/litqa/index.json)\n" + _clock_line(work_str, index)
-        max_b = STDOUT_SAFE_BYTES - len(tail_note.encode("utf-8"))
-        clipped = digest_text[: STDOUT_SAFE_CAP - 120]
-        while len(clipped.encode("utf-8")) > max_b and len(clipped) > 200:
-            clipped = clipped[:-120]
-        digest_text = clipped + tail_note
+    def _fits(txt: str) -> bool:
+        return len(txt) <= STDOUT_SAFE_CAP and len(txt.encode("utf-8")) <= STDOUT_SAFE_BYTES
+
+    digest_text = "\n".join(head_lines + sec_lines + tail_lines)
+    if not _fits(digest_text):
+        # Middle-trim SECTION MAP first so radars, CHUNKS, PACE & CLOCK are NEVER lost
+        trimmed_sec = list(sec_lines)
+        while len(trimmed_sec) > 2:
+            trimmed_sec.pop()
+            cand = "\n".join(head_lines + trimmed_sec + ["  ... (section map trimmed; radars/chunks preserved)"] + tail_lines)
+            if _fits(cand):
+                digest_text = cand
+                break
+        else:
+            # Drop section map entirely while keeping head + full radars/chunks/pace tail
+            cand = "\n".join(head_lines + ["\nSECTION MAP: (omitted for 8KB safety; see CHUNKS below)"] + tail_lines)
+            if _fits(cand):
+                digest_text = cand
+            else:
+                # Extreme case: preserve tail (radars/chunks/pace/clock) and trim only sub-part echo lines from head
+                compact_head = [ln for ln in head_lines if not ln.startswith("    (")]
+                cand2 = "\n".join(compact_head + tail_lines)
+                if _fits(cand2):
+                    digest_text = cand2
+                else:
+                    tail_str = "\n".join(tail_lines)
+                    budget_b = max(400, STDOUT_SAFE_BYTES - len(tail_str.encode("utf-8")) - 80)
+                    head_str = "\n".join(compact_head)
+                    while len(head_str.encode("utf-8")) > budget_b and len(head_str) > 200:
+                        head_str = head_str[:-120]
+                    digest_text = head_str + "\n...(head trimmed; radars/chunks preserved)\n" + tail_str
     print(digest_text)
     return 0
 
@@ -1461,22 +1349,37 @@ def cmd_show(args: list[str]) -> int:
 def cmd_grep(args: list[str]) -> int:
     work_str = _default_work()
     max_hits = 25
+    force_icase = False
+    fixed_strings = False
     pat_parts: list[str] = []
     i = 0
+    stop_opts = False
     while i < len(args):
-        if args[i] == "--work" and i + 1 < len(args):
+        tok = args[i]
+        if not stop_opts and tok == "--":
+            stop_opts = True; i += 1
+        elif not stop_opts and tok == "--work" and i + 1 < len(args):
             work_str = args[i + 1]; i += 2
-        elif args[i] == "--max" and i + 1 < len(args):
+        elif not stop_opts and tok == "--max" and i + 1 < len(args):
             max_hits = int(args[i + 1]); i += 2
+        elif not stop_opts and tok in ("-i", "--ignore-case"):
+            force_icase = True; i += 1
+        elif not stop_opts and tok in ("-F", "--fixed-strings"):
+            fixed_strings = True; i += 1
+        elif not stop_opts and tok in ("-E", "--extended-regexp", "-n", "--line-number"):
+            i += 1
+        elif not stop_opts and tok in ("-e", "--regexp") and i + 1 < len(args):
+            pat_parts.append(args[i + 1]); i += 2
         else:
-            pat_parts.append(args[i]); i += 1
+            pat_parts.append(tok); i += 1
 
     idx = _need_index(work_str)
     pat = " ".join(pat_parts).strip()
     if not pat:
-        sys.exit("Usage: litqa.py grep 'REGEX' [--max 25]")
+        sys.exit("Usage: litqa.py grep [-i] 'REGEX' [--max 25]")
     try:
-        rx = _smart_regex(pat)
+        eff_pat = re.escape(pat) if fixed_strings else pat
+        rx = re.compile(eff_pat, re.IGNORECASE) if force_icase else _smart_regex(eff_pat)
     except re.error as exc:
         sys.exit(f"bad regex: {exc}")
 
@@ -1527,135 +1430,6 @@ def cmd_scan(args: list[str]) -> int:
         out = out[: STDOUT_SAFE_CAP - 240] + "\n...(truncated; specify module name)"
     print(out)
     print(_clock_line(work_str, idx))
-    return 0
-
-
-# ------------------------------------------------------------------ cmd: calc
-def _load_recomputations(work: str) -> list[dict[str, Any]]:
-    rp = _wpath(work, "recompute.jsonl")
-    if not rp.is_file():
-        return []
-    rows: list[dict[str, Any]] = []
-    for ln in rp.read_text(encoding="utf-8", errors="replace").splitlines():
-        s = ln.strip()
-        if not s:
-            continue
-        try:
-            obj = read_json_strict(s)
-            if isinstance(obj, dict):
-                rows.append(obj)
-        except Exception:
-            continue
-    return rows
-
-
-def cmd_calc(args: list[str]) -> int:
-    work_str = _default_work()
-    expr: str | None = None
-    op: str | None = None
-    label = ""
-    reported: str | None = None
-    source = ""
-    base_val: str | None = None
-    new_val: str | None = None
-    lower_is_better = False
-    num_strs: list[str] = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == "--work" and i + 1 < len(args):
-            work_str = args[i + 1]; i += 2
-        elif a == "--expr" and i + 1 < len(args):
-            expr = args[i + 1]; i += 2
-        elif a == "--op" and i + 1 < len(args):
-            op = args[i + 1]; i += 2
-        elif a == "--label" and i + 1 < len(args):
-            label = args[i + 1]; i += 2
-        elif a == "--reported" and i + 1 < len(args):
-            reported = args[i + 1]; i += 2
-        elif a in ("--source", "--sources") and i + 1 < len(args):
-            source = args[i + 1]; i += 2
-        elif a in ("--base", "--old") and i + 1 < len(args):
-            base_val = args[i + 1]; i += 2
-        elif a == "--new" and i + 1 < len(args):
-            new_val = args[i + 1]; i += 2
-        elif a == "--lower-is-better":
-            lower_is_better = True; i += 1
-        elif a == "--list":
-            rows = _load_recomputations(work_str)
-            print(json.dumps(rows, ensure_ascii=False, indent=2)[: STDOUT_SAFE_CAP - 200])
-            return 0
-        else:
-            num_strs.append(a); i += 1
-
-    if base_val is not None and new_val is not None and not num_strs:
-        num_strs = [base_val, new_val]
-        if op is None and expr is None:
-            op = "pct_change"
-
-    try:
-        if expr is not None:
-            val = round(safe_eval_expr(expr), 6)
-            details: dict[str, Any] = {"value": val, "formula": expr.strip()}
-        elif op is not None:
-            nums = [float(x.replace(",", "").rstrip("%")) for x in num_strs]
-            details = run_scientific_calc(op, nums, lower_is_better=lower_is_better)
-            val = float(details["value"])
-        elif len(num_strs) == 1:
-            val = round(safe_eval_expr(num_strs[0]), 6)
-            details = {"value": val, "formula": num_strs[0].strip()}
-        else:
-            sys.exit("Usage: litqa.py calc (--expr 'EXPR' | --op pct_change|kn_pct|ratio|diff|compare|f1|sum|mean|ci95|t2|chi2_2x2 n1 n2 ...) [--base OLD --new NEW] [--lower-is-better] [--label L] [--reported R] [--source P1,P2]")
-    except Exception as exc:
-        sys.exit(f"CALC ERROR: {exc}")
-
-    match_status: str | None = None
-    delta: float | None = None
-    if reported is not None and str(reported).strip():
-        r_nums = extract_raw_numbers(str(reported))
-        if r_nums:
-            rep_f = float(r_nums[0])
-            delta = round(val - rep_f, 6)
-            tol = max(0.05, 0.015 * abs(rep_f))
-            if "%" in str(reported) or details.get("unit") == "%":
-                tol = max(tol, 0.55 if "." not in r_nums[0] else 0.15)
-            match_status = "match" if abs(delta) <= tol else "MISMATCH"
-
-    existing = _load_recomputations(work_str)
-    rid = f"R{len(existing) + 1}"
-    srcs = [s.strip() for s in re.split(r"[,;\s]+", source) if s.strip()]
-    rec: dict[str, Any] = {
-        "id": rid,
-        "label": label or details.get("formula") or rid,
-        "formula": details.get("formula"),
-        "value": val,
-        "unit": details.get("unit", ""),
-        "sources": srcs,
-    }
-    for extra_k in ("direction", "ratio", "pct_vs_second", "se", "ci95", "df", "p", "diff", "odds_ratio"):
-        if extra_k in details:
-            rec[extra_k] = details[extra_k]
-    if reported is not None and str(reported).strip():
-        rec["reported"] = str(reported).strip()
-        rec["delta"] = delta
-        rec["verdict"] = match_status
-
-    rp = _wpath(work_str, "recompute.jsonl")
-    with rp.open("a", encoding="utf-8", newline="\n") as fh:
-        fh.write(json.dumps(rec, ensure_ascii=False, allow_nan=False) + "\n")
-
-    extra_s = ""
-    if "direction" in rec:
-        extra_s += f" [{rec['direction']}]"
-    if "ratio" in rec:
-        extra_s += f" ratio={rec['ratio']:g}x"
-    if "ci95" in rec:
-        extra_s += f" CI95={rec['ci95']}"
-    if "p" in rec:
-        extra_s += f" p={rec['p']}"
-    if "verdict" in rec:
-        extra_s += f" vs reported={rec['reported']} -> {rec['verdict']} (delta={rec['delta']})"
-    print(f"{rid} [{rec['label']}]: {val:g}{rec['unit']}{extra_s} | formula: {rec['formula']}")
     return 0
 
 
@@ -2021,19 +1795,6 @@ def _write_answers_md(out_dir: pathlib.Path, result: dict[str, Any], idx: dict[s
     lines += ["## Coverage", "", f"- **Body read**: {cv.get('paragraphs_read')}", ""]
     for sec in cv.get("unread_sections") or []:
         lines.append(f"- Unread `{sec['section']}` ({sec['paragraphs']}): {sec.get('reason')}")
-    recomps = result.get("recomputations") or []
-    if recomps:
-        lines += ["", "## Recomputations Audit", "", "| ID | Label | Formula | Computed | Reported | Verdict | Sources |", "|---|---|---|---:|---|---|---|"]
-        for r in recomps:
-            val_s = f"{r.get('value')}{r.get('unit', '')}"
-            if "p" in r:
-                val_s += f" (p={r['p']})"
-            elif "ci95" in r:
-                val_s += f" (CI={r['ci95']})"
-            lines.append(
-                f"| `{r.get('id')}` | {r.get('label', '')} | `{r.get('formula', '')}` | {val_s} | "
-                f"{r.get('reported', '—')} | {r.get('verdict', 'computed')} | {', '.join(r.get('sources') or []) or '—'} |"
-            )
     lines += ["", "## Verification Summary", "", f"```json\n{json.dumps(result['verification'], ensure_ascii=False, indent=2)}\n```", ""]
     if check.get("problems"):
         lines.append("### Open Problems")
@@ -2054,7 +1815,7 @@ def _write_evidence_csv(out_dir: pathlib.Path, rows: list[dict[str, Any]]) -> No
 
 def _emit_verify_qa_py(out_dir: pathlib.Path) -> None:
     code = '''#!/usr/bin/env python3
-"""Standalone zero-dependency verifier for literature-qa v4.2.0 deliverables."""
+"""Standalone zero-dependency verifier for literature-qa v5.0.2 deliverables."""
 from __future__ import annotations
 import sys
 sys.dont_write_bytecode = True
@@ -2122,9 +1883,6 @@ def _finalize(
 
     log_path = _wpath(work_str, "read_log.json")
     log = read_json_strict(log_path) if log_path.is_file() else {"read": [], "searches": []}
-    recomputations_all = [] if skeleton else _load_recomputations(work_str)
-    recomp_ids = {str(r.get("id") or "") for r in recomputations_all}
-    cited_recomp_ids: set[str] = set()
 
     drafts, groups, derrs = ([], {}, []) if skeleton else _load_drafts(work_str)
     dmap: dict[str, dict[str, Any]] = {}
@@ -2149,7 +1907,6 @@ def _finalize(
         "claims": 0, "evidence": 0, "verbatim": 0, "id_repaired": 0, "quote_repaired": 0,
         "quote_auto_attached": 0, "unverified": 0, "numbers_checked": 0, "numbers_untraced": 0,
         "numbers_quote_missing": 0, "absence_checks": 0, "conflicts_checked": 0,
-        "recomputations": 0,
     }
     answers_out: list[dict[str, Any]] = []
     csv_rows: list[dict[str, Any]] = []
@@ -2254,15 +2011,8 @@ def _finalize(
                 "basis": basis,
                 "evidence": ev_out,
             }
-            if isinstance(c.get("recompute"), list) and c["recompute"]:
-                r_refs = [str(x).strip() for x in c["recompute"] if str(x).strip()]
-                cl_obj["recompute"] = r_refs
-                bad_r = [r for r in r_refs if r not in recomp_ids]
-                cited_recomp_ids.update(r for r in r_refs if r in recomp_ids)
-                if bad_r:
-                    problems.append(f"RECOMPUTE {claim_id}: unknown recompute id(s) {bad_r} (run `litqa.py calc` first)")
 
-            # Zero-FP bilingual numeric tracing on reported claims (+ deterministic QUOTE auto-heal)
+            # Zero-FP bilingual numeric tracing on reported claims (+ optional QUOTE auto-heal)
             if kind == "reported" and ev_out:
                 para_bank: set[str] = set()
                 quote_bank: set[str] = set()
@@ -2369,11 +2119,10 @@ def _finalize(
             if kind == "reported" and not ev_out and idx["paragraphs"]:
                 problems.append(f"NOEVIDENCE {claim_id}: reported claim has no evidence")
             elif kind == "inferred" and not ev_out and idx["paragraphs"]:
-                if not is_abs_claim or not has_nr_search:
-                    problems.append(
-                        f"NOEVIDENCE {claim_id}: inferred claim has no evidence; attach the source paragraph(s) it derives from "
-                        f"(or document silent 0-hit absence in not_reported[] with a searched regex)"
-                    )
+                problems.append(
+                    f"NOEVIDENCE {claim_id}: inferred/absence claim has no evidence; attach the source/Methods/Limitations "
+                    f"paragraph quote it derives from or that bounds what was measured (never leave evidence: [])"
+                )
             elif is_abs_claim and not has_nr_search and not (q_cited_pids & limitation_set):
                 advisories.append(
                     f"ABSENCE_UNSEARCHED {claim_id}: claim asserts absence without a paired not_reported[].searched regex"
@@ -2459,10 +2208,6 @@ def _finalize(
                 "what": str(cf.get("what") or cf.get("item") or "").strip(),
                 "resolution": str(cf.get("resolution") or cf.get("note") or "").strip(),
             }
-            if isinstance(cf.get("recompute"), list) and cf["recompute"]:
-                cf_refs = [str(x).strip() for x in cf["recompute"] if str(x).strip()]
-                cf_rec["recompute"] = cf_refs
-                cited_recomp_ids.update(r for r in cf_refs if r in recomp_ids)
             for side in ("a", "b"):
                 s_obj = cf.get(side)
                 if isinstance(s_obj, dict):
@@ -2595,6 +2340,7 @@ def _finalize(
     uncertainties: list[dict[str, Any]] = []
     for a in answers_out:
         for c in a["claims"]:
+            # Compact top-level index (full verbatim evidence[] lives in answers[].claims[].evidence[])
             flat_claims.append({
                 "claim_id": c["claim_id"],
                 "question_id": a["question_id"],
@@ -2604,7 +2350,6 @@ def _finalize(
                 "basis": c["basis"],
                 "source_id": paper_id,
                 "location": [e["paragraph_id"] for e in c["evidence"]],
-                "evidence": c["evidence"],
             })
         for u in a["unanswered_parts"]:
             uncertainties.append({"type": "unanswered", "question_id": a["question_id"], "part": u.get("part"), "item": u.get("text"), "reason": u.get("reason")})
@@ -2620,14 +2365,6 @@ def _finalize(
         for ph in scan_placeholders(answers_out):
             problems.append(f"PLACEHOLDER {ph}")
 
-    # Export only cited recomputations whenever any claim/conflict cites R# (filters abandoned trial calcs)
-    recomputations = (
-        [r for r in recomputations_all if str(r.get("id") or "") in cited_recomp_ids]
-        if cited_recomp_ids
-        else recomputations_all
-    )
-    stats["recomputations"] = len(recomputations)
-
     artifacts = ["result.json", "answers.md", "evidence_check.json", "evidence-links.csv"]
     verification = {
         "evidence_items": stats["evidence"],
@@ -2641,7 +2378,6 @@ def _finalize(
         "numbers_quote_missing": stats["numbers_quote_missing"],
         "absence_checks": stats["absence_checks"],
         "conflicts_checked": stats["conflicts_checked"],
-        "recomputations": stats["recomputations"],
         "open_problems": len(problems),
         "advisories": len(advisories),
     }
@@ -2658,7 +2394,6 @@ def _finalize(
         },
         "claims": flat_claims,
         "uncertainties": uncertainties,
-        "recomputations": recomputations,
         "verification": verification,
         "provenance": {
             "skill": f"literature-qa {VERSION}",
@@ -2680,18 +2415,8 @@ def _finalize(
     out_dir.mkdir(parents=True, exist_ok=True)
     res_path = out_dir / "result.json"
 
-    # Enforce <= 90 KB result.json size cap (compact formatting first, trim redundant flat_claims only if still >90KB)
-    write_indent: int | None = 2
-    if not skeleton:
-        sz = len((json.dumps(final_result, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"))
-        if sz > MAX_RESULT_BYTES:
-            write_indent = None
-            sz_c = len((json.dumps(final_result, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
-            if sz_c > MAX_RESULT_BYTES and "claims" in final_result and "answers" in final_result:
-                final_result["claims"] = [
-                    {k: v for k, v in fc.items() if k != "evidence"}
-                    for fc in final_result["claims"]
-                ]
+    # Always write clean, human- and evaluator-readable multi-line JSON (never 1-line minified)
+    write_indent: int = 1
 
     # Monotonic atomic best-checkpoint guard: never clobber a cleaner output with a broken/regressed draft
     drafted_q_cnt = sum(1 for q in qids if q in dmap)
@@ -2767,7 +2492,7 @@ def _finalize(
             f"{stats['id_repaired']} id-repaired, {stats['quote_repaired']} quote-repaired, "
             f"{stats['quote_auto_attached']} auto-num, {stats['unverified']} NOT_FOUND) | "
             f"numbers: {stats['numbers_checked']} checked, {stats['numbers_untraced']} untraced, "
-            f"{stats['numbers_quote_missing']} quote-missing | recomps: {stats['recomputations']} | "
+            f"{stats['numbers_quote_missing']} quote-missing | "
             f"absence_checks: {stats['absence_checks']}"
         )
         print(f"coverage: {coverage['paragraphs_read']}")
@@ -2884,8 +2609,6 @@ def main() -> int:
             return cmd_grep(rest)
         if cmd == "scan":
             return cmd_scan(rest)
-        if cmd == "calc":
-            return cmd_calc(rest)
         if cmd == "template":
             return cmd_template(rest)
         if cmd == "final":

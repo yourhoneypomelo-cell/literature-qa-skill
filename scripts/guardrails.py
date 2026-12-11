@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v4.2.0.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v5.0.2.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers
@@ -7,10 +7,9 @@ Provides:
   - Dynamic output_contract adaptation & JSON Schema validation (additionalProperties, enum)
   - Honest early checkpoint management with .checkpoint_sha anti-stale guard
   - Index-mapped lossless verbatim grounding (L1+L2 w/ superscript/LaTeX math normalization),
-    multi-fragment '...' elided quote grounding (L4_elided), and >= 0.86 fuzzy source snapping
+    multi-fragment '...' elided quote grounding (L4_elided), and line-safe >= 0.86 fuzzy snapping
   - Low-false-positive bilingual (EN + ZH) numeric token extraction & comparison
-  - Recursive placeholder scanner (exempts verbatim quotes)
-  - Safe AST arithmetic & stdlib scientific stat engine (pct_change, kn_pct, ratio, diff, compare, f1, sum, mean, ci95, t2, chi2_2x2)
+  - Recursive placeholder scanner (exempts verbatim quotes) & safe AST expression helper
 """
 
 from __future__ import annotations
@@ -34,6 +33,7 @@ import subprocess
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from typing import Any
 
 CONTRACT_META_KEYS = {
@@ -704,8 +704,21 @@ def find_with_numeric_boundary(needle: str, haystack: str) -> int:
     return -1
 
 
-def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> str | None:
-    """Snap a near-verbatim quote (>= 0.86 similarity) to exact source text, preserving all numeric tokens."""
+_STRUCTURAL_REF_RE = re.compile(
+    r"(?:\[\s*\d+(?:\s*[-–—,]\s*\d+)*\s*\]"
+    r"|\b(?:Eqs?|Equations?|Figs?|Figures?|Tables?|Tabs?|Secs?|Sections?|Refs?|References?|Schemes?|Panels?)\.?\s*\(?\s*S?\d+[A-Za-z]?(?:\.\d+)*\s*\)?)",
+    re.IGNORECASE,
+)
+
+
+def _measurement_num_counts(text: str) -> Counter[str]:
+    """Count measurement numbers while ignoring bracketed citations [12] and Eq./Table/Fig refs."""
+    cleaned = _STRUCTURAL_REF_RE.sub(" ", _normalize_math_ascii(text))
+    return Counter(canonical_num(n).lstrip("-") for n in extract_raw_numbers(cleaned))
+
+
+def _fuzzy_span_snap_line(quote: str, source_text: str, min_ratio: float = 0.86) -> tuple[float, str] | None:
+    """Snap a near-verbatim quote within a single line/block while guarding measurement numbers."""
     raw = normalize_text(source_text, lower=False)
     tn = raw.lower()
     qn = normalize_text(quote, lower=True)
@@ -745,12 +758,35 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
     # Guard: snapped span must satisfy numeric-boundary verbatim re-check in normalized source
     if find_with_numeric_boundary(frag.lower(), tn) == -1:
         return None
-    # Guard: snapped span must preserve the exact ordered numeric sequence (prevents digit mutation & prev-row bleed)
-    q_seq = [canonical_num(n).lstrip("-") for n in extract_raw_numbers(_normalize_math_ascii(quote))]
-    f_seq = [canonical_num(n).lstrip("-") for n in extract_raw_numbers(_normalize_math_ascii(frag))]
-    if q_seq != f_seq:
+    # Guard: every measurement number in quote must keep its multiplicity in frag;
+    # table rows ('|') additionally forbid extraneous mutated measurement numbers.
+    q_cnt = _measurement_num_counts(quote)
+    f_cnt = _measurement_num_counts(frag)
+    if q_cnt and not all(f_cnt[k] >= v for k, v in q_cnt.items()):
         return None
-    return frag
+    if "|" in quote and q_cnt != f_cnt:
+        return None
+    return (best[0], frag)
+
+
+def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> str | None:
+    """Line-isolated >= 0.86 fuzzy snap: single-line quotes never cross '\\n' into adjacent table rows."""
+    q_strip = str(quote or "").strip()
+    if "\n" not in q_strip and "\n" in source_text:
+        best_hit: tuple[float, str] | None = None
+        for line in source_text.splitlines():
+            if len(line.strip()) < 12:
+                continue
+            hit = _fuzzy_span_snap_line(q_strip, line, min_ratio=min_ratio)
+            if hit and (best_hit is None or hit[0] > best_hit[0]):
+                best_hit = hit
+        if best_hit is not None:
+            return best_hit[1]
+        # Never bleed across table rows ('|') when single-line match failed
+        if "|" in q_strip or "|" in source_text:
+            return None
+    hit = _fuzzy_span_snap_line(q_strip, source_text, min_ratio=min_ratio)
+    return hit[1] if hit else None
 
 
 def ground_quote_fast_verbatim(quote: str, source_text: str) -> dict[str, Any]:
@@ -952,166 +988,3 @@ def safe_eval_expr(expr: str) -> float:
     if not math.isfinite(val):
         raise ValueError("Non-finite arithmetic result")
     return val
-
-
-def _betacf(a: float, b: float, x: float) -> float:
-    """Continued fraction for regularized incomplete beta (Numerical Recipes, stdlib only)."""
-    qab, qap, qam = a + b, a + 1.0, a - 1.0
-    c = 1.0
-    d = 1.0 - qab * x / qap
-    if abs(d) < 1e-30:
-        d = 1e-30
-    d = 1.0 / d
-    h = d
-    for m in range(1, 200):
-        m2 = 2 * m
-        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
-        d = 1.0 + aa * d
-        if abs(d) < 1e-30:
-            d = 1e-30
-        c = 1.0 + aa / c
-        if abs(c) < 1e-30:
-            c = 1e-30
-        d = 1.0 / d
-        h *= d * c
-        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
-        d = 1.0 + aa * d
-        if abs(d) < 1e-30:
-            d = 1e-30
-        c = 1.0 + aa / c
-        if abs(c) < 1e-30:
-            c = 1e-30
-        d = 1.0 / d
-        delta = d * c
-        h *= delta
-        if abs(delta - 1.0) < 1e-10:
-            break
-    return h
-
-
-def betai(a: float, b: float, x: float) -> float:
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    bt = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x))
-    if x < (a + 1.0) / (a + b + 2.0):
-        return bt * _betacf(a, b, x) / a
-    return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
-
-
-def two_sided_t_p(t_val: float, df: float) -> float:
-    if df <= 0:
-        return float("nan")
-    x = df / (df + t_val * t_val)
-    return max(0.0, min(1.0, betai(0.5 * df, 0.5, x)))
-
-
-def two_sided_z_p(z_val: float) -> float:
-    return max(0.0, min(1.0, math.erfc(abs(z_val) / math.sqrt(2.0))))
-
-
-def run_scientific_calc(op: str, nums: list[float], *, lower_is_better: bool = False) -> dict[str, Any]:
-    """Deterministic stdlib scientific calculations returning value + formula + directional details."""
-    o = op.strip().lower()
-    if o in ("pct_change", "pct"):
-        if len(nums) != 2 or nums[0] == 0:
-            raise ValueError("pct_change requires 2 numbers: old new (old != 0)")
-        val = (nums[1] - nums[0]) / nums[0] * 100.0
-        rel = "increase (new > base)" if nums[1] > nums[0] else ("decrease (new < base)" if nums[1] < nums[0] else "equal")
-        return {
-            "value": round(val, 6),
-            "unit": "%",
-            "formula": f"({nums[1]} - {nums[0]}) / {nums[0]} * 100",
-            "direction": f"base={nums[0]:g} -> new={nums[1]:g}: {rel}",
-        }
-    if o == "kn_pct":
-        if len(nums) != 2 or nums[1] == 0:
-            raise ValueError("kn_pct requires 2 numbers: k n (n != 0)")
-        val = nums[0] / nums[1] * 100.0
-        return {"value": round(val, 6), "unit": "%", "formula": f"{nums[0]} / {nums[1]} * 100"}
-    if o == "ratio":
-        if len(nums) != 2 or nums[1] == 0:
-            raise ValueError("ratio requires 2 numbers: a b (b != 0)")
-        val = nums[0] / nums[1]
-        cmp_s = f"{nums[0]:g} > {nums[1]:g}" if nums[0] > nums[1] else (f"{nums[0]:g} < {nums[1]:g}" if nums[0] < nums[1] else "equal")
-        return {"value": round(val, 6), "unit": "x", "formula": f"{nums[0]} / {nums[1]}", "direction": cmp_s}
-    if o == "diff":
-        if len(nums) != 2:
-            raise ValueError("diff requires 2 numbers: a b")
-        val = nums[0] - nums[1]
-        cmp_s = f"{nums[0]:g} > {nums[1]:g}" if nums[0] > nums[1] else (f"{nums[0]:g} < {nums[1]:g}" if nums[0] < nums[1] else "equal")
-        return {"value": round(val, 6), "unit": "", "formula": f"{nums[0]} - {nums[1]}", "direction": cmp_s}
-    if o == "compare":
-        if len(nums) != 2:
-            raise ValueError("compare requires 2 numbers: a b")
-        a, b = nums
-        diff_v = round(a - b, 6)
-        ratio_v = round(a / b, 6) if b != 0 else None
-        pct_v = round((a - b) / b * 100.0, 4) if b != 0 else None
-        if a > b:
-            rel = f"{a:g} > {b:g}"
-            win = "second (lower=better)" if lower_is_better else "first (higher=better)"
-        elif a < b:
-            rel = f"{a:g} < {b:g}"
-            win = "first (lower=better)" if lower_is_better else "second (higher=better)"
-        else:
-            rel = f"{a:g} == {b:g}"
-            win = "tie"
-        out: dict[str, Any] = {
-            "value": diff_v,
-            "unit": "",
-            "diff": diff_v,
-            "formula": f"compare({a:g} vs {b:g})",
-            "direction": f"{rel}; better={win}",
-        }
-        if ratio_v is not None:
-            out["ratio"] = ratio_v
-        if pct_v is not None:
-            out["pct_vs_second"] = pct_v
-        return out
-    if o == "f1":
-        if len(nums) != 2 or (nums[0] + nums[1]) == 0:
-            raise ValueError("f1 requires 2 numbers: precision recall")
-        val = 2.0 * nums[0] * nums[1] / (nums[0] + nums[1])
-        return {"value": round(val, 6), "unit": "", "formula": f"2*{nums[0]}*{nums[1]}/({nums[0]}+{nums[1]})"}
-    if o == "sum":
-        if not nums:
-            raise ValueError("sum requires >= 1 number")
-        return {"value": round(sum(nums), 6), "unit": "", "formula": " + ".join(f"{x:g}" for x in nums)}
-    if o == "mean":
-        if not nums:
-            raise ValueError("mean requires >= 1 number")
-        return {"value": round(sum(nums) / len(nums), 6), "unit": "", "formula": f"mean({len(nums)} values)"}
-    if o == "ci95":
-        if len(nums) != 3 or nums[2] <= 1:
-            raise ValueError("ci95 requires 3 numbers: mean sd n (n > 1)")
-        m, sd, n = nums
-        se = sd / math.sqrt(n)
-        lo, hi = m - 1.96 * se, m + 1.96 * se
-        return {"value": round(m, 6), "se": round(se, 6), "ci95": [round(lo, 6), round(hi, 6)], "formula": f"{m} ± 1.96*{sd}/sqrt({n:g})"}
-    if o == "t2":
-        if len(nums) != 6 or nums[2] <= 1 or nums[5] <= 1:
-            raise ValueError("t2 requires 6 numbers: m1 sd1 n1 m2 sd2 n2")
-        m1, s1, n1, m2, s2, n2 = nums
-        v1, v2 = (s1 * s1) / n1, (s2 * s2) / n2
-        se = math.sqrt(v1 + v2)
-        if se == 0:
-            raise ValueError("zero standard error in t2")
-        t_val = (m1 - m2) / se
-        df = ((v1 + v2) ** 2) / ((v1 * v1) / (n1 - 1.0) + (v2 * v2) / (n2 - 1.0))
-        p_val = two_sided_t_p(t_val, df)
-        return {"value": round(t_val, 6), "df": round(df, 4), "p": round(p_val, 6), "diff": round(m1 - m2, 6), "formula": f"Welch t({m1}±{s1}[n={n1:g}] vs {m2}±{s2}[n={n2:g}])"}
-    if o == "chi2_2x2":
-        if len(nums) != 4 or any(x < 0 for x in nums):
-            raise ValueError("chi2_2x2 requires 4 non-negative counts: a b c d")
-        a, b, c, d = nums
-        tot = a + b + c + d
-        denom = (a + b) * (c + d) * (a + c) * (b + d)
-        if tot == 0 or denom == 0:
-            raise ValueError("degenerate 2x2 table")
-        chi2 = tot * ((a * d - b * c) ** 2) / denom
-        p_val = two_sided_z_p(math.sqrt(chi2))
-        or_val = round((a * d) / (b * c), 6) if (b * c) > 0 else None
-        return {"value": round(chi2, 6), "p": round(p_val, 6), "odds_ratio": or_val, "formula": f"chi2_2x2({a:g},{b:g},{c:g},{d:g})"}
-    raise ValueError(f"Unknown calc op {op!r}; supported: pct_change, kn_pct, ratio, diff, compare, f1, sum, mean, ci95, t2, chi2_2x2")

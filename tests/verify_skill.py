@@ -867,10 +867,10 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "4.2.0"', txt)
+        self.assertIn('version: "5.0.2"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
-        # Strictly <= 7800 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
-        self.assertLessEqual(len(txt.encode("utf-8")), 7800)
+        # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
+        self.assertLessEqual(len(txt.encode("utf-8")), 7000)
 
     def test_66_github_url_txt_valid_public_https(self) -> None:
         lines = [ln.strip() for ln in (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
@@ -1181,50 +1181,63 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         self.assertTrue(G.ground_quote_fast_verbatim("was 12", "value was 12.")["matched"])
         self.assertFalse(G.ground_quote_fast_verbatim("was 12", "value was 12.5 mg/L")["matched"])
 
-    def test_83_calc_subcommand_ops_and_result_embedding(self) -> None:
+    def test_83_multiline_indent1_result_json_even_over_90kb_and_compact_flat_claims(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
             inp, work, out = p / "in", p / "work", p / "out"
             inp.mkdir()
-            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            case = json.loads((DEMO / "case.json").read_text(encoding="utf-8"))
+            # Add a long paragraph so result.json exceeds 95 KB if uncompacted
+            long_body = "Repeated benchmark calibration note with fixed value 12.4 LMH/bar across batches. " * 25
+            case["paragraphs"].append({"paragraph_id": "P9", "section": "Appendix", "text": long_body})
+            G.write_json_atomic(inp / "case.json", case)
             _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
             _run_cli(["read", "1", "--work", str(work)])
-            r1 = _run_cli(["calc", "--op", "pct_change", "8.0", "12.4", "--label", "gain", "--reported", "55%", "--source", "P4", "--work", str(work)])
-            r2 = _run_cli(["calc", "--op", "t2", "10.0", "1.5", "20", "8.2", "1.4", "20", "--label", "welch", "--work", str(work)])
-            r3 = _run_cli(["calc", "--op", "chi2_2x2", "30", "10", "12", "28", "--label", "2x2", "--work", str(work)])
-            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-            self.assertIn("-> match", r1.stdout)
-            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
-            self.assertIn("p=", r2.stdout)
-            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
             for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
             d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            d1["claims"][0]["recompute"] = ["R1"]
+            # Duplicate 60 valid claims so serialized result.json > 95 KB
+            base_c = d1["claims"][0]
+            d1["claims"] = d1["claims"] + [dict(base_c) for _ in range(60)]
             G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
             rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
             self.assertEqual(rf.returncode, 0, rf.stdout)
-            res = G.read_json_strict(out / "result.json")
-            # Only cited R1 is exported (uncited R2/R3 filtered out cleanly)
-            self.assertEqual([x["id"] for x in res["recomputations"]], ["R1"])
-            self.assertIn("## Recomputations Audit", (out / "answers.md").read_text(encoding="utf-8"))
+            raw = (out / "result.json").read_text(encoding="utf-8")
+            self.assertGreater(len(raw.encode("utf-8")), 90000)
+            self.assertGreater(len(raw.splitlines()), 1000, "result.json must ALWAYS stay clean multi-line indent=1")
+            res = json.loads(raw)
+            # Top-level flat_claims must NOT duplicate full evidence[] arrays
+            self.assertTrue(res["claims"])
+            self.assertNotIn("evidence", res["claims"][0])
+            self.assertIn("location", res["claims"][0])
+            # Full verbatim evidence remains intact in answers[].claims[].evidence[]
+            self.assertTrue(res["answers"][0]["claims"][0]["evidence"])
 
-    def test_84_calc_unknown_recompute_id_blocked(self) -> None:
+    def test_84_adaptive_pace_compact_vs_long_paper_digest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
-            inp, work, out = p / "in", p / "work", p / "out"
-            inp.mkdir()
-            shutil.copy2(DEMO / "case.json", inp / "case.json")
-            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
-            _run_cli(["read", "1", "--work", str(work)])
-            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
-                shutil.copy2(DEMO / f, work / "litqa" / f)
-            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            d1["claims"][0]["recompute"] = ["R99"]
-            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
-            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
-            self.assertEqual(rf.returncode, 1)
-            self.assertIn("RECOMPUTE Q1-C1", rf.stdout)
+            # Compact case (1 chunk)
+            inp1, work1, out1 = p / "in1", p / "work1", p / "out1"
+            inp1.mkdir()
+            shutil.copy2(DEMO / "case.json", inp1 / "case.json")
+            r1 = _run_cli(["prep", "--input", str(inp1), "--work", str(work1), "--out", str(out1)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("PACE: compact paper", r1.stdout)
+            # Long case (> 4 chunks)
+            inp2, work2, out2 = p / "in2", p / "work2", p / "out2"
+            inp2.mkdir()
+            paras = [
+                {"paragraph_id": f"P{i:02d}", "section": "Results",
+                 "text": f"Paragraph {i:02d}: " + ("Detailed experimental observation with numeric value 12.5 MPa. " * 22)}
+                for i in range(1, 35)
+            ]
+            G.write_json_atomic(inp2 / "case.json", {
+                "case_id": "long-pace", "paper_id": "LONG-PACE", "paragraphs": paras,
+                "questions": [{"question_id": "Q1", "question": "总结结果？"}],
+            })
+            r2 = _run_cli(["prep", "--input", str(inp2), "--work", str(work2), "--out", str(out2)])
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("PACE: long paper", r2.stdout)
 
     def test_85_patch_json_non_destructive_claim_override(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1248,32 +1261,32 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
             self.assertEqual(rf.returncode, 0, rf.stdout)
 
-    def test_86_nine_radars_kn_ci_cross_section_lost_eq_acronym(self) -> None:
+    def test_86_five_radars_and_lost_equation_without_noisy_radars(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
             inp, work, out = p / "in", p / "work", p / "out"
             inp.mkdir()
             case = {
-                "case_id": "radar9",
-                "paper_id": "RADAR9",
+                "case_id": "radar5",
+                "paper_id": "RADAR5",
                 "paragraphs": [
                     {"paragraph_id": "P1", "section": "Abstract", "text": "In N = 120 patients, treatment significantly improved survival (p < 0.01)."},
                     {"paragraph_id": "P2", "section": "Methods", "text": "We enrolled N = 95 patients. Deep Spectral Analysis (DSA) was used. Eq. (1):"},
-                    {"paragraph_id": "P3", "section": "Results", "text": "Response occurred in 12/50 (35.0%) cases; hazard ratio was 1.85 (95% CI: 0.90-1.40), p = 0.24 (not statistically significant). Dynamic Surface Area (DSA) was also measured."},
+                    {"paragraph_id": "P3", "section": "Results", "text": "Response occurred in 12/50 (35.0%) cases; hazard ratio was 1.85 (95% CI: 0.90-1.40), p = 0.24."},
                 ],
                 "questions": [{"question_id": "Q1", "question": "汇总结果。"}],
             }
             G.write_json_atomic(inp / "case.json", case)
             rp = _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
             self.assertEqual(rp.returncode, 0, rp.stderr)
-            self.assertIn("KN_PCT_MISMATCH", rp.stdout)
-            self.assertIn("CI_STAT_ANOMALY", rp.stdout)
-            self.assertIn("CROSS_SECTION_DIFF", rp.stdout)
-            self.assertIn("ACRONYM_CONFLICT", rp.stdout)
+            self.assertIn("ORPHAN_NUMBERS", rp.stdout)
             self.assertIn("material_limit:", rp.stdout)
-            rs = _run_cli(["scan", "kn_pct", "--work", str(work)])
+            # Low-SNR noisy radars intentionally removed in v5.0.0
+            for noisy in ("KN_PCT_MISMATCH", "CI_STAT_ANOMALY", "CROSS_SECTION_DIFF", "ACRONYM_CONFLICT"):
+                self.assertNotIn(noisy, rp.stdout)
+            rs = _run_cli(["scan", "lost_equations", "--work", str(work)])
             self.assertEqual(rs.returncode, 0)
-            self.assertIn("12/50", rs.stdout)
+            self.assertIn("P2", rs.stdout)
 
     def test_87_placeholder_blocked_but_quote_exempt(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1382,7 +1395,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             self.assertIn("GUARD:", r2.stdout)
             self.assertEqual((out / "result.json").read_text(encoding="utf-8"), snap)
 
-    def test_92_material_hashes_and_90kb_result_compaction(self) -> None:
+    def test_92_material_hashes_sha256_16(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
             inp, work, out = p / "in", p / "work", p / "out"
@@ -1413,7 +1426,8 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
     def test_94_output_schema_json_and_gain_verification_exist(self) -> None:
         schema = G.read_json_strict(ROOT / "references" / "output-schema.json")
         self.assertEqual(schema.get("type"), "object")
-        self.assertIn("recomputations", schema.get("properties", {}))
+        self.assertIn("verification", schema.get("properties", {}))
+        self.assertNotIn("recomputations", schema.get("properties", {}))
         gv = (ROOT / "references" / "gain_verification.md").read_text(encoding="utf-8")
         self.assertIn("evidence_check.json", gv)
 
@@ -1501,26 +1515,16 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("separator-only quote", r.stdout)
 
-    def test_99_abandoned_uncited_calc_filtered_when_claims_cite_final_ids(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            p = pathlib.Path(td)
-            inp, work, out = p / "in", p / "work", p / "out"
-            inp.mkdir()
-            shutil.copy2(DEMO / "case.json", inp / "case.json")
-            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
-            _run_cli(["read", "1", "--work", str(work)])
-            _run_cli(["calc", "--op", "pct_change", "12.4", "8.0", "--label", "wrong_order", "--work", str(work)])
-            _run_cli(["calc", "--op", "pct_change", "8.0", "12.4", "--label", "right_order", "--work", str(work)])
-            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
-                shutil.copy2(DEMO / f, work / "litqa" / f)
-            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            d1["claims"][0]["recompute"] = ["R2"]
-            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
-            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
-            self.assertEqual(r.returncode, 0, r.stdout)
-            res = G.read_json_strict(out / "result.json")
-            self.assertEqual([x["id"] for x in res["recomputations"]], ["R2"])
-            self.assertEqual(res["recomputations"][0]["label"], "right_order")
+    def test_99_line_safe_fuzzy_allows_omitted_citation_and_eq_ref(self) -> None:
+        src1 = "The model outperforms prior baselines [12] with accuracy 94.2% at 25 °C."
+        r1 = G.ground_quote_in_paragraph("The model outperfoms prior baselines with accuracy 94.2% at 25 °C.", src1)
+        self.assertTrue(r1["matched"] and r1["verified"] == "repaired_to_source" and "[12]" in r1["quote"], r1)
+        src2 = "We compute loss using Eq. (2) achieving RMSE of 0.42 across n = 5 folds."
+        r2 = G.ground_quote_in_paragraph("We compute loss using acheiving RMSE of 0.42 across n = 5 folds.", src2)
+        self.assertTrue(r2["matched"] and r2["verified"] == "repaired_to_source" and "Eq. (2)" in r2["quote"], r2)
+        # Mutated measurement number (94.2 -> 94.5) must STILL be rejected
+        r3 = G.ground_quote_in_paragraph("The model outperforms prior baselines [12] with accuracy 94.5% at 25 °C.", src1)
+        self.assertFalse(r3["matched"], r3)
 
     def test_100_evidence_check_omits_monotonic_flag_when_not_triggered(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1536,22 +1540,23 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertNotIn("monotonic_guard_preserved", chk)
 
-    def test_101_calc_directional_compare_and_base_new_aliases(self) -> None:
+    def test_101_calc_subcommand_removed_and_result_omits_recomputations(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            work = pathlib.Path(td) / "work"
-            (work / "litqa").mkdir(parents=True)
-            r1 = _run_cli(["calc", "--op", "compare", "0.584", "0.562", "--label", "ColdDrug AUPRC", "--work", str(work)])
-            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-            self.assertIn("0.584 > 0.562", r1.stdout)
-            self.assertIn("better=first (higher=better)", r1.stdout)
-            r2 = _run_cli(["calc", "--op", "compare", "1.80e-4", "3.01e-4", "--lower-is-better", "--label", "NOI EC10", "--work", str(work)])
-            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
-            self.assertIn("0.00018 < 0.000301", r2.stdout)
-            self.assertIn("better=first (lower=better)", r2.stdout)
-            r3 = _run_cli(["calc", "--op", "pct_change", "--base", "17.9", "--new", "19.10", "--reported", "6.7%", "--work", str(work)])
-            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
-            self.assertIn("base=17.9 -> new=19.1: increase", r3.stdout)
-            self.assertIn("-> match", r3.stdout)
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            rc = _run_cli(["calc", "--op", "pct_change", "8.0", "12.4", "--work", str(work)])
+            self.assertNotEqual(rc.returncode, 0)
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(rf.returncode, 0, rf.stdout)
+            res = G.read_json_strict(out / "result.json")
+            self.assertNotIn("recomputations", res)
+            self.assertNotIn("## Recomputations Audit", (out / "answers.md").read_text(encoding="utf-8"))
 
     def test_102_prep_prints_inline_chunks_and_task_md(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1621,7 +1626,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
 
     def test_105_doc_version_and_feature_consistency_across_repo(self) -> None:
         ver = L.VERSION
-        self.assertEqual(ver, "4.2.0")
+        self.assertEqual(ver, "5.0.2")
         must_match_ver = [
             "SKILL.md", "README.md", "SUBMISSION.md", "REVIEWER_GUIDE.md",
             "benchmarks/BENCHMARK.md", "benchmarks/run_ablation.py",
@@ -1631,13 +1636,15 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             "examples/minimal/case.json", "examples/minimal/run_example.sh",
             "examples/minimal/result.example.json",
         ]
-        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0)\b")
+        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0|4\.2\.0|5\.0\.0|5\.0\.1)\b")
         bad_default_auto = re.compile(r"(?:确定性\s*`?AUTO_QUOTE`?\s*零返工|deterministic\s+`?AUTO_QUOTE`?\s+attaching|Default\s+`?final`?\s+auto-attaches)", re.I)
+        stale_feat_re = re.compile(r"(?:litqa\.py\s+calc|\brecomputations\b|9-radar|9\s*雷达|MAX_RESULT_BYTES)", re.I)
         for rel in must_match_ver:
             txt = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn(ver, txt, f"{rel} missing current version {ver}")
             self.assertFalse(stale_re.search(txt), f"{rel} contains stale version string: {stale_re.findall(txt)}")
             self.assertFalse(bad_default_auto.search(txt), f"{rel} falsely claims AUTO_QUOTE is enabled by default")
+            self.assertFalse(stale_feat_re.search(txt), f"{rel} contains removed v4 feature reference: {stale_feat_re.findall(txt)}")
 
     def test_106_fuzzy_snap_rejects_digit_mutation_and_prev_row_bleed(self) -> None:
         src = (
@@ -1653,6 +1660,80 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         res_ok = G.ground_quote_in_paragraph(typo_q, src)
         self.assertTrue(res_ok["matched"], res_ok)
         self.assertIn("0.793 ± 0.015", res_ok["quote"])
+
+    def test_107_grep_accepts_posix_flags_i_E_F(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            # Uppercase regex with -i must match case-insensitively (not treat -i as literal pattern)
+            r1 = _run_cli(["grep", "-i", "NANOFILTRATION|MEMBRANES", "--work", str(work)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertNotIn("0 matching paragraphs", r1.stdout)
+            self.assertIn("[P1", r1.stdout)
+            # -E and -n harmlessly accepted; -F escapes regex metacharacters
+            r2 = _run_cli(["grep", "-E", "-n", "-i", "GO-PA", "--work", str(work)])
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("[P4", r2.stdout)
+            r3 = _run_cli(["grep", "-F", "8.0 ± 0.4", "--work", str(work)])
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn("[P4", r3.stdout)
+
+    def test_108_absence_claim_empty_evidence_blocked_by_noevidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d3 = G.read_json_strict(work / "litqa" / "ans_3.json")
+            d3["claims"][1]["evidence"] = []
+            G.write_json_atomic(work / "litqa" / "ans_3.json", d3)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("NOEVIDENCE Q3-C2", r.stdout)
+
+    def test_109_prep_middle_trims_section_map_preserving_radars_chunks_pace(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            paras = [
+                {"paragraph_id": "P01", "section": "Abstract", "text": "Abstract reports 99.9% yield in 500 samples."},
+            ]
+            for i in range(2, 42):
+                paras.append({
+                    "paragraph_id": f"P{i:02d}",
+                    "section": f"Section {i:02d} Detailed Experimental Subheading Number {i:02d} With Long Title",
+                    "text": f"Body paragraph {i:02d} reports standard measurement 12.5 MPa across batch {i}.",
+                })
+            paras.append({
+                "paragraph_id": "P42", "section": "Results", "kind": "table",
+                "text": "Table 1.\nModel | Precision | Recall | F1\nBadModel | 0.80 | 0.70 | 0.95",
+            })
+            long_q = "请系统汇总本文全部实验数据、表格参数、对照组条件、统计显著性与边界限制，并逐项拆解：（1）主实验结果；（2）消融与机理对比；（3）局限与未报告项。" * 3
+            G.write_json_atomic(inp / "case.json", {
+                "case_id": "mid-trim", "paper_id": "MID-TRIM", "paragraphs": paras,
+                "questions": [
+                    {"question_id": "Q1", "question": long_q},
+                    {"question_id": "Q2", "question": long_q},
+                    {"question_id": "Q3", "question": long_q},
+                ],
+            })
+            r = _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertLessEqual(len(r.stdout.encode("utf-8")), 7400)
+            # Radars, CHUNKS, PACE and CLOCK must ALL survive middle-trimming!
+            self.assertIn("CHECK TABLE_SANITY", r.stdout)
+            self.assertIn("CHECK ORPHAN_NUMBERS", r.stdout)
+            self.assertIn("CHUNKS (", r.stdout)
+            self.assertIn("PACE:", r.stdout)
+            self.assertIn("[CLOCK]", r.stdout)
 
 
 if __name__ == "__main__":

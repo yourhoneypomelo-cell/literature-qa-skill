@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic 14-probe adversarial ablation suite for literature-qa v4.2.0.
+"""Deterministic 14-probe adversarial ablation suite for literature-qa v5.0.2.
 
 Tests every core guardrail on controlled synthetic fault injections (not official
 hidden Harbor cases). Zero external dependencies; runs in < 3 seconds.
@@ -226,22 +226,39 @@ def _probe_quote_num_guard_and_opt_in_heal() -> tuple[bool, str]:
         return ok, f"default_rc={r_raw.returncode} hint={'hint in P2:' in r_raw.stdout} heal_rc={r_heal.returncode}"
 
 
-def _probe_calc_recompute_audit() -> tuple[bool, str]:
+def _probe_line_safe_fuzzy_and_multiline_json() -> tuple[bool, str]:
+    def _mut(case: dict) -> None:
+        case["paragraphs"][1]["text"] += " Membrane stability matched prior work [12] at 25 °C."
+        case["paragraphs"][3]["text"] += "\n0.10 wt% GO-PA | 14.2 ± 0.6 | 97.9 ± 0.4"
+
     with tempfile.TemporaryDirectory() as td:
-        _, work, out, _ = _setup_demo(pathlib.Path(td))
-        rc = _run_cmd([
-            "calc", "--op", "pct_change", "8.0", "12.4",
-            "--label", "water permeance gain", "--reported", "40%",
-            "--source", "P4", "--work", str(work),
-        ])
+        _, work, out, _ = _setup_demo(pathlib.Path(td), _mut)
         d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
-        d1["claims"][0]["recompute"] = ["R1"]
+        # (a) Minor typo + omitted inline reference [12] -> must snap cleanly
+        d1["claims"][0]["evidence"].append({
+            "paragraph_id": "P2",
+            "quote": "Membrane stabilty matched prior work at 25 °C.",
+        })
+        # (b) Table row bleed mixing 0.05 wt% and 0.10 wt% -> must be blocked
+        d1["claims"][0]["evidence"].append({
+            "paragraph_id": "P4",
+            "quote": "0.05 wt% GO-PA | 12.4 ± 0.5 | 98.1 ± 0.3 | 14.2",
+        })
         (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
         _run_cmd(["final", "--work", str(work), "--out", str(out)])
-        res = json.loads((out / "result.json").read_text(encoding="utf-8"))
-        recomps = res.get("recomputations") or []
-        ok = rc.returncode == 0 and "MISMATCH" in rc.stdout and len(recomps) == 1 and recomps[0]["verdict"] == "MISMATCH"
-        return ok, f"calc_out={rc.stdout.strip()!r}"
+        raw_res = (out / "result.json").read_text(encoding="utf-8")
+        res = json.loads(raw_res)
+        evs = res["answers"][0]["claims"][0]["evidence"]
+        ev_cite = next((e for e in evs if "Membrane" in e.get("quote", "")), {})
+        ev_bleed = next((e for e in evs if "14.2" in e.get("quote", "")), {})
+        line_count = len(raw_res.splitlines())
+        ok = (
+            ev_cite.get("verified") == "repaired_to_source"
+            and "[12]" in ev_cite.get("quote", "")
+            and ev_bleed.get("verified") == "NOT_FOUND"
+            and line_count > 20
+        )
+        return ok, f"cite={ev_cite.get('verified')} bleed={ev_bleed.get('verified')} lines={line_count}"
 
 
 def _probe_placeholder_and_monotonic_guard() -> tuple[bool, str]:
@@ -286,7 +303,7 @@ def main() -> int:
         ("P10_manifest_input_gap", _probe_manifest_input_gap),
         ("P11_superscript_quote_norm", _probe_superscript_quote_norm),
         ("P12_quote_num_guard_and_hint", _probe_quote_num_guard_and_opt_in_heal),
-        ("P13_calc_recompute_audit", _probe_calc_recompute_audit),
+        ("P13_line_safe_fuzzy_and_multiline_json", _probe_line_safe_fuzzy_and_multiline_json),
         ("P14_placeholder_and_monotonic_guard", _probe_placeholder_and_monotonic_guard),
     ]
     passed = 0

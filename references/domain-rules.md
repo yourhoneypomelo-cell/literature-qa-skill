@@ -1,4 +1,4 @@
-# Domain Rules — Evidence-Anchored Scientific Literature QA (`v4.2.0`)
+# Domain Rules — Evidence-Anchored Scientific Literature QA (`v5.0.2`)
 
 This reference supplements `SKILL.md` for human reviewers and offline auditing. During live Harbor execution, `SKILL.md` already contains all mandatory rules.
 

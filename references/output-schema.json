@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yourhoneypomelo-cell/literature-qa-skill/references/output-schema.json",
-  "title": "Evidence-Anchored Literature QA Result Schema (v4.2.0)",
+  "title": "Evidence-Anchored Literature QA Result Schema (v5.0.2)",
   "type": "object",
   "required": [
     "case_id",
@@ -49,7 +49,6 @@
                   "type": "string",
                   "enum": ["measured", "author_interpretation", "cited_prior_work", "reader_inference"]
                 },
-                "recompute": { "type": "array", "items": { "type": "string" } },
                 "evidence": {
                   "type": "array",
                   "items": {
@@ -87,23 +86,6 @@
         "material_warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "recomputations": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "required": ["id", "label", "formula", "value"],
-        "properties": {
-          "id": { "type": "string" },
-          "label": { "type": "string" },
-          "formula": { "type": "string" },
-          "value": { "type": "number" },
-          "unit": { "type": "string" },
-          "reported": { "type": "string" },
-          "verdict": { "type": "string" },
-          "sources": { "type": "array", "items": { "type": "string" } }
-        }
-      }
-    },
     "claims": { "type": "array" },
     "uncertainties": { "type": "array" },
     "verification": {
@@ -121,7 +103,6 @@
         "numbers_quote_missing": { "type": "integer", "minimum": 0 },
         "absence_checks": { "type": "integer", "minimum": 0 },
         "conflicts_checked": { "type": "integer", "minimum": 0 },
-        "recomputations": { "type": "integer", "minimum": 0 },
         "open_problems": { "type": "integer", "minimum": 0 },
         "advisories": { "type": "integer", "minimum": 0 }
       }
