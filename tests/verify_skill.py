@@ -120,11 +120,18 @@ class TestGuardrailsCore(unittest.TestCase):
         r_bad = G.ground_quote_in_paragraph("samples 1234 tested", "samples 12 34 tested")
         self.assertFalse(r_bad["matched"])
 
-    def test_11_quote_grounding_l4_ellipsis_anchor(self) -> None:
+    def test_11_quote_grounding_l4_elided_and_ellipsis_anchor(self) -> None:
         src = "Membranes were tested at 0.6 MPa across three independent coupons for 2 h."
+        # Both fragments match verbatim in order -> L4_elided (verbatim)
         r = G.ground_quote_in_paragraph("Membranes were tested ... across three independent coupons for 2 h.", src)
         self.assertTrue(r["matched"])
-        self.assertEqual(r["level"], "L4_ellipsis")
+        self.assertEqual(r["level"], "L4_elided")
+        self.assertEqual(r["verified"], "verbatim")
+        # Only one fragment matches -> fallback L4_ellipsis (repaired_to_source)
+        r2 = G.ground_quote_in_paragraph("Nonexistent prefix ... across three independent coupons for 2 h.", src)
+        self.assertTrue(r2["matched"])
+        self.assertEqual(r2["level"], "L4_ellipsis")
+        self.assertEqual(r2["verified"], "repaired_to_source")
 
     def test_12_quote_grounding_l5_fuzzy_snap_and_numeric_invariant(self) -> None:
         src = "Cross-flow nanofiltration performance was evaluated at 0.6 MPa and 25 °C."
@@ -777,22 +784,28 @@ class TestFinalVerificationAndDelivery(unittest.TestCase):
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertTrue(any("PAIR Q1" in a and "P5" in a for a in chk["advisories"]))
 
-    def test_60_quote_level_number_is_hard_blocking_problem(self) -> None:
+    def test_60_quote_level_number_blocks_with_hint_and_opt_in_heals(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             _, work, out = self._prep_demo(pathlib.Path(td))
             for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
                 shutil.copy2(DEMO / f, work / "litqa" / f)
             d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
-            # Shorten P2 quote to omit 1000 while P2 paragraph still contains 1000 -> hard QUOTE problem, 0 NUMBER error
+            # Shorten P2 quote to omit 1000 while P2 paragraph still contains 1000
             d1["claims"][0]["evidence"][0]["quote"] = "evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0"
             G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            # Default final hard-blocks on QUOTE and prints verbatim hint
             r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
             self.assertEqual(r.returncode, 1)
             self.assertIn("QUOTE Q1-C1", r.stdout)
+            self.assertIn("hint in P2:", r.stdout)
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertEqual(chk["stats"]["numbers_untraced"], 0)
             self.assertGreaterEqual(chk["stats"]["numbers_quote_missing"], 1)
-            self.assertTrue(any("QUOTE Q1-C1" in p for p in chk["problems"]))
+            # Opt-in --auto-quote deterministically heals
+            r_heal = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict", "--auto-quote"])
+            self.assertEqual(r_heal.returncode, 0, r_heal.stdout)
+            chk_h = G.read_json_strict(out / "evidence_check.json")
+            self.assertGreaterEqual(chk_h["stats"]["quote_auto_attached"], 1)
 
     def test_61_five_deliverables_written_atomically_no_stray_scripts(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -841,27 +854,29 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
             self.assertEqual(rc.returncode, 0, rc.stdout)
 
-    def test_64_ablation_suite_10_of_10_pass(self) -> None:
+    def test_64_ablation_suite_14_of_14_pass(self) -> None:
         r = subprocess.run(
             [sys.executable, str(ROOT / "benchmarks" / "run_ablation.py")],
             capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("10/10 probes PASS", r.stdout)
+        self.assertIn("14/14 probes PASS", r.stdout)
 
     def test_65_skill_md_frontmatter_mount_glob_and_lean_size(self) -> None:
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "3.3.0"', txt)
+        self.assertIn('version: "4.1.0"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
         # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
         self.assertLessEqual(len(txt.encode("utf-8")), 7000)
 
     def test_66_github_url_txt_valid_public_https(self) -> None:
-        url = (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").strip().splitlines()[0]
-        self.assertTrue(url.startswith("https://github.com/"))
-        self.assertIn("literature-qa-skill", url)
+        lines = [ln.strip() for ln in (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines() if ln.strip()]
+        self.assertGreaterEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("https://github.com/"))
+        self.assertIn("literature-qa-skill", lines[0])
+        self.assertEqual(lines[1], "SKILL.md")
 
     def test_67_all_submission_files_utf8_lf_zero_pycache_zero_secrets(self) -> None:
         secret_re = re.compile(r"(?:ghp_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{20,}|BEGIN (?:RSA|OPENSSH) PRIVATE KEY)")
@@ -1153,6 +1168,372 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             self.assertEqual(r.returncode, 0)
             chk = G.read_json_strict(out / "evidence_check.json")
             self.assertTrue(any("NOEVIDENCE Q1-C1" in pr for pr in chk["problems"]), chk["problems"])
+
+    def test_81_superscript_and_latex_lossless_source_slice(self) -> None:
+        src = "The active area was 0.08 cm² and mobility reached 1.4 × 10⁻³ cm² V⁻¹ s⁻¹."
+        r1 = G.ground_quote_in_paragraph("The active area was 0.08 cm^2", src)
+        self.assertTrue(r1["matched"] and r1["verified"] == "verbatim" and "0.08 cm²" in r1["quote"])
+        r2 = G.ground_quote_in_paragraph("mobility reached 1.4 \\times 10^-3 cm^2 V^-1 s^-1", src)
+        self.assertTrue(r2["matched"] and r2["verified"] == "verbatim" and "10⁻³" in r2["quote"])
+
+    def test_82_sentence_end_period_allowed_but_decimal_prefix_blocked(self) -> None:
+        self.assertTrue(G.ground_quote_fast_verbatim("was 12", "value was 12.")["matched"])
+        self.assertFalse(G.ground_quote_fast_verbatim("was 12", "value was 12.5 mg/L")["matched"])
+
+    def test_83_calc_subcommand_ops_and_result_embedding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            r1 = _run_cli(["calc", "--op", "pct_change", "8.0", "12.4", "--label", "gain", "--reported", "55%", "--source", "P4", "--work", str(work)])
+            r2 = _run_cli(["calc", "--op", "t2", "10.0", "1.5", "20", "8.2", "1.4", "20", "--label", "welch", "--work", str(work)])
+            r3 = _run_cli(["calc", "--op", "chi2_2x2", "30", "10", "12", "28", "--label", "2x2", "--work", str(work)])
+            self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+            self.assertIn("-> match", r1.stdout)
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            self.assertIn("p=", r2.stdout)
+            self.assertEqual(r3.returncode, 0, r3.stdout + r3.stderr)
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["claims"][0]["recompute"] = ["R1"]
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(rf.returncode, 0, rf.stdout)
+            res = G.read_json_strict(out / "result.json")
+            # Only cited R1 is exported (uncited R2/R3 filtered out cleanly)
+            self.assertEqual([x["id"] for x in res["recomputations"]], ["R1"])
+            self.assertIn("## Recomputations Audit", (out / "answers.md").read_text(encoding="utf-8"))
+
+    def test_84_calc_unknown_recompute_id_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["claims"][0]["recompute"] = ["R99"]
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(rf.returncode, 1)
+            self.assertIn("RECOMPUTE Q1-C1", rf.stdout)
+
+    def test_85_patch_json_non_destructive_claim_override(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            # Break Q1-C1 quote in ans_1.json, then repair via tiny patch_1.json
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            orig_ev = d1["claims"][0]["evidence"]
+            d1["claims"][0]["evidence"] = [{"paragraph_id": "P2", "quote": "fabricated broken quote"}]
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            G.write_json_atomic(work / "litqa" / "patch_1.json", {
+                "question_id": "Q1",
+                "replace_claims": {"Q1-C1": {"evidence": orig_ev}},
+            })
+            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(rf.returncode, 0, rf.stdout)
+
+    def test_86_nine_radars_kn_ci_cross_section_lost_eq_acronym(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "radar9",
+                "paper_id": "RADAR9",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Abstract", "text": "In N = 120 patients, treatment significantly improved survival (p < 0.01)."},
+                    {"paragraph_id": "P2", "section": "Methods", "text": "We enrolled N = 95 patients. Deep Spectral Analysis (DSA) was used. Eq. (1):"},
+                    {"paragraph_id": "P3", "section": "Results", "text": "Response occurred in 12/50 (35.0%) cases; hazard ratio was 1.85 (95% CI: 0.90-1.40), p = 0.24 (not statistically significant). Dynamic Surface Area (DSA) was also measured."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "汇总结果。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            rp = _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            self.assertEqual(rp.returncode, 0, rp.stderr)
+            self.assertIn("KN_PCT_MISMATCH", rp.stdout)
+            self.assertIn("CI_STAT_ANOMALY", rp.stdout)
+            self.assertIn("CROSS_SECTION_DIFF", rp.stdout)
+            self.assertIn("ACRONYM_CONFLICT", rp.stdout)
+            self.assertIn("material_limit:", rp.stdout)
+            rs = _run_cli(["scan", "kn_pct", "--work", str(work)])
+            self.assertEqual(rs.returncode, 0)
+            self.assertIn("12/50", rs.stdout)
+
+    def test_87_placeholder_blocked_but_quote_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "ph-test",
+                "paper_id": "PH-TEST",
+                "paragraphs": [{"paragraph_id": "P1", "section": "Results", "text": "Original log noted TODO marker inside raw appendix."}],
+                "questions": [{"question_id": "Q1", "question": "报告日志内容？"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered", "answer": "原始附录包含日志标记。",
+                "claims": [{"part": "a", "text": "原文记录了原始附录标记。", "basis": "measured",
+                            "evidence": [{"paragraph_id": "P1", "quote": "Original log noted TODO marker inside raw appendix."}]}],
+            })
+            r_ok = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+            # Now put TBD in answer text -> must block
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["answer"] = "TBD"
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            r_bad = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertIn("PLACEHOLDER", r_bad.stdout)
+
+    def test_88_attribution_and_absence_unsearched_advisories(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "attr-test",
+                "paper_id": "ATTR-TEST",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Introduction", "text": "Smith et al. reported an efficiency of 21.5% in prior studies."},
+                    {"paragraph_id": "P2", "section": "Results", "text": "Device efficiency reached 23.0% under 1 sun."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "汇报效率与毒理数据。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered", "answer": "效率 21.5%，毒理未报告。",
+                "claims": [
+                    {"part": "a", "text": "效率为 21.5%。", "basis": "measured",
+                     "evidence": [{"paragraph_id": "P1", "quote": "Smith et al. reported an efficiency of 21.5% in prior studies."}]},
+                    {"part": "b", "text": "毒理数据未报告。", "basis": "reader_inference",
+                     "evidence": [{"paragraph_id": "P2", "quote": "Device efficiency reached 23.0% under 1 sun."}]},
+                ],
+            })
+            _run_cli(["final", "--work", str(work), "--out", str(out)])
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertTrue(any("ATTRIBUTION Q1-C1" in a for a in chk["advisories"]), chk["advisories"])
+            self.assertTrue(any("ABSENCE_UNSEARCHED Q1-C2" in a for a in chk["advisories"]), chk["advisories"])
+
+    def test_89_incremental_progress_output_on_partial_drafts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            shutil.copy2(DEMO / "ans_1.json", work / "litqa" / "ans_1.json")
+            r = _run_cli(["final", "--work", str(work), "--out", str(out)])
+            self.assertEqual(r.returncode, 0)
+            self.assertIn("PROGRESS 1/3 drafted & CLEAN!", r.stdout)
+
+    def test_90_pace_gate_blocks_read_at_420s_when_zero_drafts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            # Simulate 450s elapsed with 0 drafts
+            import time as _t
+            G.write_json_atomic(work / "litqa" / "t0.json", {"t0": _t.time() - 450})
+            r = _run_cli(["read", "1", "--work", str(work)])
+            self.assertIn("PACE BLOCK", r.stdout)
+            # --force overrides when needed
+            rf = _run_cli(["read", "1", "--force", "--work", str(work)])
+            self.assertIn("chunk 1/", rf.stdout)
+
+    def test_91_monotonic_guard_preserves_clean_output_on_broken_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            r1 = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r1.returncode, 0)
+            snap = (out / "result.json").read_text(encoding="utf-8")
+            (work / "litqa" / "ans_3.json").write_text("{corrupt", encoding="utf-8")
+            r2 = _run_cli(["final", "--work", str(work), "--out", str(out)])
+            self.assertIn("GUARD:", r2.stdout)
+            self.assertEqual((out / "result.json").read_text(encoding="utf-8"), snap)
+
+    def test_92_material_hashes_and_90kb_result_compaction(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0)
+            res = G.read_json_strict(out / "result.json")
+            self.assertIn("case.json", res["provenance"].get("material_hashes", {}))
+            self.assertEqual(len(res["provenance"]["material_hashes"]["case.json"]), 16)
+
+    def test_93_template_subcommand_outputs_exact_qids_and_parts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            rt = _run_cli(["template", "--work", str(work)])
+            self.assertEqual(rt.returncode, 0)
+            data = json.loads(rt.stdout)
+            self.assertEqual([x["question_id"] for x in data], ["Q1", "Q2", "Q3"])
+
+    def test_94_output_schema_json_and_gain_verification_exist(self) -> None:
+        schema = G.read_json_strict(ROOT / "references" / "output-schema.json")
+        self.assertEqual(schema.get("type"), "object")
+        self.assertIn("recomputations", schema.get("properties", {}))
+        gv = (ROOT / "references" / "gain_verification.md").read_text(encoding="utf-8")
+        self.assertIn("evidence_check.json", gv)
+
+    def test_95_minimal_result_example_has_watermark(self) -> None:
+        ex = G.read_json_strict(DEMO / "result.example.json")
+        self.assertIn("_EXAMPLE", ex)
+
+    def test_96_l4_elided_expands_into_pure_contiguous_verbatim_quotes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            src_txt = "Reference PSC | 22.43 ± 0.48 (22.45) | 1.12 V | 17.9 ± 0.4 (18.3)."
+            case = {
+                "case_id": "elided-exp",
+                "paper_id": "ELIDED-EXP",
+                "paragraphs": [{"paragraph_id": "P1", "section": "Results", "text": src_txt}],
+                "questions": [{"question_id": "Q1", "question": "汇报对照器件性能。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered", "answer": "Reference PSC PCE 为 22.43%，保留 17.9%。",
+                "claims": [{
+                    "part": "a", "text": "Reference PSC 效率为 22.43%，衰减后 17.9%。", "basis": "measured",
+                    "evidence": [{"paragraph_id": "P1", "quote": "Reference PSC | 22.43 ± 0.48 (22.45) ... 17.9 ± 0.4 (18.3)"}],
+                }],
+            })
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            res = G.read_json_strict(out / "result.json")
+            evs = res["answers"][0]["claims"][0]["evidence"]
+            self.assertEqual(len(evs), 2)
+            for e in evs:
+                self.assertNotIn("...", e["quote"])
+                self.assertIn(e["quote"], src_txt)
+
+    def test_97_colon_preamble_merged_into_part_a_not_separate_subpart(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "colon-pre",
+                "paper_id": "COLON-PRE",
+                "paragraphs": [{"paragraph_id": "P1", "section": "Results", "text": "Model A got 0.91 and Model B got 0.85."}],
+                "questions": [{
+                    "question_id": "Q1",
+                    "question": "分析本文的教师-学生自适应消融实验（Table 6）与冷启动泛化评估（Table 8）：（1）汇报 Model A；（2）汇报 Model B。",
+                }],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            idx = G.read_json_strict(work / "litqa" / "index.json")
+            parts = idx["questions"][0]["parts"]
+            self.assertEqual([pt["part"] for pt in parts], ["a", "b"])
+
+    def test_98_separator_only_quote_blocked_and_skipped_in_spans(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "sep-q",
+                "paper_id": "SEP-Q",
+                "paragraphs": [{
+                    "paragraph_id": "P1", "section": "Results", "kind": "table",
+                    "text": "Sample | Value\n--- | ---\nA | 12.5",
+                }],
+                "questions": [{"question_id": "Q1", "question": "汇报数值。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            idx = G.read_json_strict(work / "litqa" / "index.json")
+            # Span 2 must be "A | 12.5", NOT "--- | ---"
+            self.assertEqual(idx["paragraphs"][0]["spans"], ["Sample | Value", "A | 12.5"])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered", "answer": "A 为 12.5。",
+                "claims": [{"part": "a", "text": "A 值为 12.5。", "basis": "measured",
+                            "evidence": [{"paragraph_id": "P1", "quote": "--- | ---"}]}],
+            })
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("separator-only quote", r.stdout)
+
+    def test_99_abandoned_uncited_calc_filtered_when_claims_cite_final_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            _run_cli(["calc", "--op", "pct_change", "12.4", "8.0", "--label", "wrong_order", "--work", str(work)])
+            _run_cli(["calc", "--op", "pct_change", "8.0", "12.4", "--label", "right_order", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["claims"][0]["recompute"] = ["R2"]
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            res = G.read_json_strict(out / "result.json")
+            self.assertEqual([x["id"] for x in res["recomputations"]], ["R2"])
+            self.assertEqual(res["recomputations"][0]["label"], "right_order")
+
+    def test_100_evidence_check_omits_monotonic_flag_when_not_triggered(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertNotIn("monotonic_guard_preserved", chk)
 
 
 if __name__ == "__main__":

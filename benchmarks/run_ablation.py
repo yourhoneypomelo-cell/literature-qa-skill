@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Deterministic 10-probe adversarial ablation suite for literature-qa v3.0.0.
+"""Deterministic 14-probe adversarial ablation suite for literature-qa v4.0.0.
 
 Tests every core guardrail on controlled synthetic fault injections (not official
-hidden Harbor cases). Zero external dependencies; runs in < 2 seconds.
+hidden Harbor cases). Zero external dependencies; runs in < 3 seconds.
 """
 
 from __future__ import annotations
@@ -190,6 +190,88 @@ def _probe_manifest_input_gap() -> tuple[bool, str]:
         return ok, f"warnings={res['coverage']['material_warnings']}"
 
 
+def _probe_superscript_quote_norm() -> tuple[bool, str]:
+    def _mut(case: dict) -> None:
+        case["paragraphs"][1]["text"] += " Active area was 0.08 cm² with mobility 1.4 × 10⁻³ cm² V⁻¹ s⁻¹."
+
+    with tempfile.TemporaryDirectory() as td:
+        _, work, out, _ = _setup_demo(pathlib.Path(td), _mut)
+        d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
+        d1["claims"][0]["evidence"].append({
+            "paragraph_id": "P2",
+            "quote": "Active area was 0.08 cm^2 with mobility 1.4 \\times 10^-3 cm^2 V^-1 s^-1",
+        })
+        (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
+        _run_cmd(["final", "--work", str(work), "--out", str(out)])
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        evs = res["answers"][0]["claims"][0]["evidence"]
+        hit = next((e for e in evs if "0.08 cm²" in e.get("quote", "") and "10⁻³" in e.get("quote", "")), None)
+        ok = bool(hit and hit["verified"] == "verbatim")
+        return ok, f"matched_ev={hit}"
+
+
+def _probe_quote_num_guard_and_opt_in_heal() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        _, work, out, _ = _setup_demo(pathlib.Path(td))
+        d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
+        # Shorten P2 quote to omit 1000 while P2 still holds 1000
+        d1["claims"][0]["evidence"][0]["quote"] = "evaluated at 0.6 MPa transmembrane pressure, 25 °C, and pH 7.0"
+        (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
+        # Default strict blocks with QUOTE + verbatim hint (prevents lazy quoting)
+        r_raw = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict"])
+        # Opt-in --auto-quote heals cleanly
+        r_heal = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict", "--auto-quote"])
+        chk_heal = json.loads((out / "evidence_check.json").read_text(encoding="utf-8"))
+        ok = r_raw.returncode == 1 and "hint in P2:" in r_raw.stdout and r_heal.returncode == 0 and chk_heal["stats"]["quote_auto_attached"] >= 1
+        return ok, f"default_rc={r_raw.returncode} hint={'hint in P2:' in r_raw.stdout} heal_rc={r_heal.returncode}"
+
+
+def _probe_calc_recompute_audit() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        _, work, out, _ = _setup_demo(pathlib.Path(td))
+        rc = _run_cmd([
+            "calc", "--op", "pct_change", "8.0", "12.4",
+            "--label", "water permeance gain", "--reported", "40%",
+            "--source", "P4", "--work", str(work),
+        ])
+        d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
+        d1["claims"][0]["recompute"] = ["R1"]
+        (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
+        _run_cmd(["final", "--work", str(work), "--out", str(out)])
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        recomps = res.get("recomputations") or []
+        ok = rc.returncode == 0 and "MISMATCH" in rc.stdout and len(recomps) == 1 and recomps[0]["verdict"] == "MISMATCH"
+        return ok, f"calc_out={rc.stdout.strip()!r}"
+
+
+def _probe_placeholder_and_monotonic_guard() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        _, work, out, _ = _setup_demo(pathlib.Path(td))
+        # First clean build populates best_checkpoint
+        r1 = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict"])
+        clean_res = (out / "result.json").read_text(encoding="utf-8")
+        # Corrupt ans_2.json -> monotonic guard must preserve clean result.json
+        (work / "litqa" / "ans_2.json").write_text("{BROKEN JSON", encoding="utf-8")
+        _run_cmd(["final", "--work", str(work), "--out", str(out)])
+        preserved = (out / "result.json").read_text(encoding="utf-8") == clean_res
+        chk_g = json.loads((out / "evidence_check.json").read_text(encoding="utf-8"))
+        # Restore ans_2.json and inject TBD placeholder -> PLACEHOLDER blocks
+        shutil.copy2(DEMO / "ans_2.json", work / "litqa" / "ans_2.json")
+        d2 = json.loads((work / "litqa" / "ans_2.json").read_text(encoding="utf-8"))
+        d2["answer"] = "TBD fill later"
+        (work / "litqa" / "ans_2.json").write_text(json.dumps(d2, ensure_ascii=False), encoding="utf-8")
+        r_ph = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict"])
+        chk_ph = json.loads((out / "evidence_check.json").read_text(encoding="utf-8"))
+        ok = (
+            r1.returncode == 0
+            and preserved
+            and chk_g.get("monotonic_guard_preserved") is True
+            and r_ph.returncode == 1
+            and any("PLACEHOLDER" in p for p in chk_ph["problems"])
+        )
+        return ok, f"preserved={preserved} ph_rc={r_ph.returncode} ph_probs={[p for p in chk_ph['problems'] if 'PLACEHOLDER' in p]}"
+
+
 def main() -> int:
     probes = [
         ("P01_dropped_question", _probe_dropped_question),
@@ -202,6 +284,10 @@ def main() -> int:
         ("P08_false_absence_claim", _probe_false_absence_claim),
         ("P09_table_f1_conflict_radar", _probe_table_f1_conflict_radar),
         ("P10_manifest_input_gap", _probe_manifest_input_gap),
+        ("P11_superscript_quote_norm", _probe_superscript_quote_norm),
+        ("P12_quote_num_guard_and_hint", _probe_quote_num_guard_and_opt_in_heal),
+        ("P13_calc_recompute_audit", _probe_calc_recompute_audit),
+        ("P14_placeholder_and_monotonic_guard", _probe_placeholder_and_monotonic_guard),
     ]
     passed = 0
     for name, fn in probes:

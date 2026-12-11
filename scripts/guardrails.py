@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v3.3.0.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v4.0.0.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers
   - Silent multi-format companion document text extraction (PDF/DOCX/XML/HTML/TeX)
   - Dynamic output_contract adaptation & JSON Schema validation (additionalProperties, enum)
   - Honest early checkpoint management with .checkpoint_sha anti-stale guard
-  - Fast O(len) verbatim grounding (L1+L2) separated from full 5-level lossless quote grounding
-    with double-sided numeric boundary guard & >= 0.86 fuzzy source snapping
+  - Index-mapped lossless verbatim grounding (L1+L2 w/ superscript/LaTeX math normalization),
+    multi-fragment '...' elided quote grounding (L4_elided), and >= 0.86 fuzzy source snapping
   - Low-false-positive bilingual (EN + ZH) numeric token extraction & comparison
-    (supports sentence-ending integers, multiplier/unit suffixes like 8x/2.22x/32k, and ZH counters)
-  - Safe AST arithmetic evaluator (forbids eval() and exponential DoS)
+  - Recursive placeholder scanner (exempts verbatim quotes)
+  - Safe AST arithmetic & stdlib scientific stat engine (pct_change, ratio, diff, f1, sum, mean, ci95, t2, chi2_2x2)
 """
 
 from __future__ import annotations
@@ -489,8 +489,29 @@ def validate_contract_file(
 
 
 # ------------------------------------------------------------------ normalization & numbers
+_LATEX_MATH_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\\pm\b"), "±"),
+    (re.compile(r"\\times\b"), "×"),
+    (re.compile(r"\\mu\b"), "μ"),
+    (re.compile(r"\\(?:degree|circ)\b|\^\\?circ\b"), "°"),
+    (re.compile(r"\\leq?\b"), "<="),
+    (re.compile(r"\\geq?\b"), ">="),
+    (re.compile(r"(?<=[A-Za-z0-9)\]])\^\{\s*([-−+]?\d+)\s*\}"), r"\1"),
+    (re.compile(r"(?<=[A-Za-z0-9)\]])\^([-−+]?\d+)"), r"\1"),
+)
+
+
+def _normalize_math_ascii(text: str) -> str:
+    """Normalize ASCII/LaTeX unit exponents & symbols (e.g. cm^2 -> cm2 matching NFKC cm²)."""
+    s = str(text or "")
+    for pat, repl in _LATEX_MATH_SUBS:
+        s = pat.sub(repl, s)
+    return s
+
+
 def normalize_text(text: str, *, lower: bool = False) -> str:
-    s = unicodedata.normalize("NFKC", str(text or ""))
+    s = _normalize_math_ascii(text)
+    s = unicodedata.normalize("NFKC", s)
     s = (
         s.replace("\u2018", "'").replace("\u2019", "'").replace("\u2032", "'")
         .replace("\u201c", '"').replace("\u201d", '"')
@@ -500,6 +521,70 @@ def normalize_text(text: str, *, lower: bool = False) -> str:
     s = re.sub(r"([A-Za-z])-\s*\n\s*([A-Za-z])", r"\1\2", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s.lower() if lower else s
+
+
+def _normalize_source_with_map(source_text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Normalize source_text to lowercase while tracking exact original (start, end) spans per char.
+
+    Guarantees that any match in the normalized string slices back to an exact contiguous
+    substring of the original source_text (e.g. matching '0.08 cm^2' returns '0.08 cm²').
+    """
+    src = str(source_text or "")
+    out_chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    in_ws = True  # trim leading whitespace
+    i = 0
+    n = len(src)
+    while i < n:
+        ch = src[i]
+        # Collapse hyphenated linebreaks between ASCII letters
+        if ch == "-" and i > 0 and src[i - 1].isalpha():
+            j = i + 1
+            saw_nl = False
+            while j < n and src[j] in " \t\r\n":
+                if src[j] == "\n":
+                    saw_nl = True
+                j += 1
+            if saw_nl and j < n and src[j].isalpha():
+                i = j
+                continue
+        if ch.isspace() or ch == "\u00a0":
+            if not in_ws:
+                out_chars.append(" ")
+                spans.append((i, i + 1))
+                in_ws = True
+            i += 1
+            continue
+        in_ws = False
+        # Skip ASCII caret right before exponent digits after letter/digit (matches cm^2 in source too)
+        if ch == "^" and i > 0 and (src[i - 1].isalnum() or src[i - 1] in ")]") and i + 1 < n and (
+            src[i + 1].isdigit() or (src[i + 1] in "-+−{" and i + 2 < n)
+        ):
+            i += 1
+            continue
+        piece = unicodedata.normalize("NFKC", ch)
+        piece = (
+            piece.replace("\u2018", "'").replace("\u2019", "'").replace("\u2032", "'")
+            .replace("\u201c", '"').replace("\u201d", '"')
+            .replace("\u00a0", " ").replace("\u00b5", "\u03bc")
+        )
+        piece = re.sub(r"[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]", "-", piece)
+        piece = piece.lower()
+        for pc in piece:
+            if pc.isspace():
+                if not in_ws:
+                    out_chars.append(" ")
+                    spans.append((i, i + 1))
+                    in_ws = True
+            else:
+                in_ws = False
+                out_chars.append(pc)
+                spans.append((i, i + 1))
+        i += 1
+    while out_chars and out_chars[-1] == " ":
+        out_chars.pop()
+        spans.pop()
+    return "".join(out_chars), spans
 
 
 def canonical_num(tok: str) -> str:
@@ -607,9 +692,12 @@ def find_with_numeric_boundary(needle: str, haystack: str) -> int:
     idx = haystack.find(needle)
     while idx != -1:
         before = haystack[idx - 1] if idx > 0 else " "
-        after = haystack[idx + len(needle)] if idx + len(needle) < len(haystack) else " "
-        bad_left = needle[0].isdigit() and (before.isdigit() or before == ".")
-        bad_right = needle[-1].isdigit() and (after.isdigit() or after == ".")
+        after_pos = idx + len(needle)
+        after = haystack[after_pos] if after_pos < len(haystack) else " "
+        after2 = haystack[after_pos + 1] if after_pos + 1 < len(haystack) else " "
+        before2 = haystack[idx - 2] if idx >= 2 else " "
+        bad_left = needle[0].isdigit() and (before.isdigit() or (before == "." and before2.isdigit()))
+        bad_right = needle[-1].isdigit() and (after.isdigit() or (after == "." and after2.isdigit()))
         if not bad_left and not bad_right:
             return idx
         idx = haystack.find(needle, idx + 1)
@@ -658,7 +746,7 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
     if find_with_numeric_boundary(frag.lower(), tn) == -1:
         return None
     # Guard: every number explicitly written in quote must still exist in the snapped span
-    q_nums = {canonical_num(n) for n in extract_raw_numbers(quote)}
+    q_nums = {canonical_num(n) for n in extract_raw_numbers(_normalize_math_ascii(quote))}
     f_nums = source_number_bank(frag)
     if q_nums and not all(n in f_nums or n.lstrip("-") in f_nums for n in q_nums):
         return None
@@ -666,7 +754,7 @@ def _fuzzy_span_snap(quote: str, source_text: str, min_ratio: float = 0.86) -> s
 
 
 def ground_quote_fast_verbatim(quote: str, source_text: str) -> dict[str, Any]:
-    """Fast O(len) verbatim grounding (L1_exact + L2_norm only; zero fuzzy loops)."""
+    """Fast O(len) lossless verbatim grounding (L1_exact + index-mapped L2_norm)."""
     q = str(quote or "").strip().strip('"“”')
     q = re.sub(r"^\.\.\.|\.\.\.$|^…|…$", "", q).strip()
     if not q or not source_text:
@@ -682,18 +770,15 @@ def ground_quote_fast_verbatim(quote: str, source_text: str) -> dict[str, Any]:
             "quote": source_text[idx : idx + len(q)],
         }
 
-    # L2: normalized Unicode / dash / whitespace match (case-insensitive, Unicode-length safe)
-    s_norm_keep = normalize_text(source_text, lower=False)
-    s_norm_low = s_norm_keep.lower()
+    # L2: index-mapped normalized Unicode / dash / superscript / whitespace match -> exact original slice
+    s_norm_low, spans = _normalize_source_with_map(source_text)
     q_norm_low = normalize_text(q, lower=True)
-    if q_norm_low:
+    if q_norm_low and spans:
         idx2 = find_with_numeric_boundary(q_norm_low, s_norm_low)
-        if idx2 != -1:
-            snapped = (
-                s_norm_keep[idx2 : idx2 + len(q_norm_low)]
-                if len(s_norm_low) == len(s_norm_keep)
-                else normalize_text(q, lower=False)
-            )
+        if idx2 != -1 and idx2 + len(q_norm_low) - 1 < len(spans):
+            orig_st = spans[idx2][0]
+            orig_en = spans[idx2 + len(q_norm_low) - 1][1]
+            snapped = source_text[orig_st:orig_en]
             return {
                 "matched": True,
                 "verified": "verbatim",
@@ -709,8 +794,9 @@ def ground_quote_in_paragraph(quote: str, source_text: str) -> dict[str, Any]:
 
     Returns dict(matched, verified, level, quote):
       - L1_exact: exact substring w/ numeric boundary guard -> verified='verbatim'
-      - L2_norm: NFKC/dash/whitespace normalized match -> verified='verbatim'
+      - L2_norm: index-mapped NFKC/dash/superscript/whitespace match -> verified='verbatim' (exact source slice)
       - L3_jats: JATS spacing match (returns exact source sentence) -> verified='repaired_to_source'
+      - L4_elided: ALL >=8-char segments around '...' match verbatim in order -> verified='verbatim'
       - L4_ellipsis: longest >=10-char segment around '...' -> verified='repaired_to_source'
       - L5_fuzzy: SequenceMatcher >= 0.86 word-boundary snap -> verified='repaired_to_source'
     """
@@ -746,8 +832,32 @@ def ground_quote_in_paragraph(quote: str, source_text: str) -> dict[str, Any]:
             "quote": normalize_text(q, lower=False),
         }
 
-    # L4: internal ellipsis anchor (only when quote has '...' inside)
+    # L4: multi-fragment ordered elided quote (all >=8-char fragments verbatim in order), else longest anchor
     if "..." in q or "\u2026" in q:
+        segs_all = [seg.strip() for seg in re.split(r"\.\.\.|\u2026", q) if len(seg.strip()) >= 8]
+        if len(segs_all) >= 2:
+            cursor = 0
+            snapped_parts: list[str] = []
+            all_ok = True
+            for seg in segs_all:
+                sub = ground_quote_fast_verbatim(seg, source_text[cursor:])
+                if not sub["matched"]:
+                    all_ok = False
+                    break
+                pos = source_text.find(sub["quote"], cursor)
+                if pos == -1:
+                    all_ok = False
+                    break
+                snapped_parts.append(sub["quote"])
+                cursor = pos + len(sub["quote"])
+            if all_ok and len(snapped_parts) == len(segs_all):
+                return {
+                    "matched": True,
+                    "verified": "verbatim",
+                    "level": "L4_elided",
+                    "quote": " ... ".join(snapped_parts),
+                    "segments": snapped_parts,
+                }
         segs = [seg.strip() for seg in re.split(r"\.\.\.|\u2026", q) if len(seg.strip()) >= 10]
         for seg in sorted(segs, key=len, reverse=True):
             sub = ground_quote_in_paragraph(seg, source_text)
@@ -772,7 +882,34 @@ def ground_quote_in_paragraph(quote: str, source_text: str) -> dict[str, Any]:
     return {"matched": False, "verified": "NOT_FOUND", "level": None, "quote": q}
 
 
-# ------------------------------------------------------------------ safe arithmetic
+# ------------------------------------------------------------------ placeholder scanner
+_PLACEHOLDER_RE = re.compile(
+    r"(?:\b(?:TODO|TBD|FIXME|XXX|PLACEHOLDER)\b|\[(?:insert|fill|todo|tbd)[^\]]{0,40}\]|"
+    r"<(?:insert|fill|todo|tbd)[^>]{0,40}>|待补充|待填写|占位符)",
+    re.IGNORECASE,
+)
+
+
+def scan_placeholders(obj: Any, *, exempt_keys: set[str] | None = None, path: str = "$") -> list[str]:
+    """Recursively scan output JSON for leftover placeholders, exempting verbatim quote strings."""
+    ex = exempt_keys if exempt_keys is not None else {"quote", "searched", "question"}
+    hits: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ex:
+                continue
+            hits.extend(scan_placeholders(v, exempt_keys=ex, path=f"{path}.{k}"))
+    elif isinstance(obj, list):
+        for i, elem in enumerate(obj):
+            hits.extend(scan_placeholders(elem, exempt_keys=ex, path=f"{path}[{i}]"))
+    elif isinstance(obj, str):
+        m = _PLACEHOLDER_RE.search(obj)
+        if m:
+            hits.append(f"{path}: placeholder {m.group(0)!r}")
+    return hits
+
+
+# ------------------------------------------------------------------ safe arithmetic & stdlib stats
 _BIN_OPS = {
     ast.Add: operator.add,
     ast.Sub: operator.sub,
@@ -780,10 +917,21 @@ _BIN_OPS = {
     ast.Div: operator.truediv,
 }
 _UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_SAFE_FUNCS: dict[str, Any] = {
+    "abs": abs,
+    "round": round,
+    "min": min,
+    "max": max,
+    "sqrt": math.sqrt,
+    "log": math.log,
+    "log10": math.log10,
+    "exp": lambda x: math.exp(x) if -500 <= x <= 500 else (_ for _ in ()).throw(ValueError("exp out of range")),
+    "pow": lambda a, b: math.pow(a, b) if abs(b) <= 100 else (_ for _ in ()).throw(ValueError("pow out of range")),
+}
 
 
 def safe_eval_expr(expr: str) -> float:
-    """Safely evaluate basic arithmetic via AST whitelist (no eval, no Pow DoS)."""
+    """Safely evaluate basic arithmetic & bounded math functions via AST whitelist (no eval/DoS)."""
     tree = ast.parse(expr.strip(), mode="eval")
 
     def _ev(node: ast.AST) -> float:
@@ -795,9 +943,139 @@ def safe_eval_expr(expr: str) -> float:
             return _UNARY_OPS[type(node.op)](_ev(node.operand))
         if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
             return _BIN_OPS[type(node.op)](_ev(node.left), _ev(node.right))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _SAFE_FUNCS and not node.keywords:
+            args = [_ev(a) for a in node.args]
+            return float(_SAFE_FUNCS[node.func.id](*args))
         raise ValueError(f"Disallowed AST node: {type(node).__name__}")
 
     val = _ev(tree)
     if not math.isfinite(val):
         raise ValueError("Non-finite arithmetic result")
     return val
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction for regularized incomplete beta (Numerical Recipes, stdlib only)."""
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < 1e-30:
+        d = 1e-30
+    d = 1.0 / d
+    h = d
+    for m in range(1, 200):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < 1e-30:
+            d = 1e-30
+        c = 1.0 + aa / c
+        if abs(c) < 1e-30:
+            c = 1e-30
+        d = 1.0 / d
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < 1e-30:
+            d = 1e-30
+        c = 1.0 + aa / c
+        if abs(c) < 1e-30:
+            c = 1e-30
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < 1e-10:
+            break
+    return h
+
+
+def betai(a: float, b: float, x: float) -> float:
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    bt = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1.0 - x))
+    if x < (a + 1.0) / (a + b + 2.0):
+        return bt * _betacf(a, b, x) / a
+    return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
+
+
+def two_sided_t_p(t_val: float, df: float) -> float:
+    if df <= 0:
+        return float("nan")
+    x = df / (df + t_val * t_val)
+    return max(0.0, min(1.0, betai(0.5 * df, 0.5, x)))
+
+
+def two_sided_z_p(z_val: float) -> float:
+    return max(0.0, min(1.0, math.erfc(abs(z_val) / math.sqrt(2.0))))
+
+
+def run_scientific_calc(op: str, nums: list[float]) -> dict[str, Any]:
+    """Deterministic stdlib scientific calculations returning value + formula + details."""
+    o = op.strip().lower()
+    if o in ("pct_change", "pct"):
+        if len(nums) != 2 or nums[0] == 0:
+            raise ValueError("pct_change requires 2 numbers: old new (old != 0)")
+        val = (nums[1] - nums[0]) / nums[0] * 100.0
+        return {"value": round(val, 6), "unit": "%", "formula": f"({nums[1]} - {nums[0]}) / {nums[0]} * 100"}
+    if o == "kn_pct":
+        if len(nums) != 2 or nums[1] == 0:
+            raise ValueError("kn_pct requires 2 numbers: k n (n != 0)")
+        val = nums[0] / nums[1] * 100.0
+        return {"value": round(val, 6), "unit": "%", "formula": f"{nums[0]} / {nums[1]} * 100"}
+    if o == "ratio":
+        if len(nums) != 2 or nums[1] == 0:
+            raise ValueError("ratio requires 2 numbers: a b (b != 0)")
+        val = nums[0] / nums[1]
+        return {"value": round(val, 6), "unit": "x", "formula": f"{nums[0]} / {nums[1]}"}
+    if o == "diff":
+        if len(nums) != 2:
+            raise ValueError("diff requires 2 numbers: a b")
+        val = nums[0] - nums[1]
+        return {"value": round(val, 6), "unit": "", "formula": f"{nums[0]} - {nums[1]}"}
+    if o == "f1":
+        if len(nums) != 2 or (nums[0] + nums[1]) == 0:
+            raise ValueError("f1 requires 2 numbers: precision recall")
+        val = 2.0 * nums[0] * nums[1] / (nums[0] + nums[1])
+        return {"value": round(val, 6), "unit": "", "formula": f"2*{nums[0]}*{nums[1]}/({nums[0]}+{nums[1]})"}
+    if o == "sum":
+        if not nums:
+            raise ValueError("sum requires >= 1 number")
+        return {"value": round(sum(nums), 6), "unit": "", "formula": " + ".join(f"{x:g}" for x in nums)}
+    if o == "mean":
+        if not nums:
+            raise ValueError("mean requires >= 1 number")
+        return {"value": round(sum(nums) / len(nums), 6), "unit": "", "formula": f"mean({len(nums)} values)"}
+    if o == "ci95":
+        if len(nums) != 3 or nums[2] <= 1:
+            raise ValueError("ci95 requires 3 numbers: mean sd n (n > 1)")
+        m, sd, n = nums
+        se = sd / math.sqrt(n)
+        lo, hi = m - 1.96 * se, m + 1.96 * se
+        return {"value": round(m, 6), "se": round(se, 6), "ci95": [round(lo, 6), round(hi, 6)], "formula": f"{m} ± 1.96*{sd}/sqrt({n:g})"}
+    if o == "t2":
+        if len(nums) != 6 or nums[2] <= 1 or nums[5] <= 1:
+            raise ValueError("t2 requires 6 numbers: m1 sd1 n1 m2 sd2 n2")
+        m1, s1, n1, m2, s2, n2 = nums
+        v1, v2 = (s1 * s1) / n1, (s2 * s2) / n2
+        se = math.sqrt(v1 + v2)
+        if se == 0:
+            raise ValueError("zero standard error in t2")
+        t_val = (m1 - m2) / se
+        df = ((v1 + v2) ** 2) / ((v1 * v1) / (n1 - 1.0) + (v2 * v2) / (n2 - 1.0))
+        p_val = two_sided_t_p(t_val, df)
+        return {"value": round(t_val, 6), "df": round(df, 4), "p": round(p_val, 6), "diff": round(m1 - m2, 6), "formula": f"Welch t({m1}±{s1}[n={n1:g}] vs {m2}±{s2}[n={n2:g}])"}
+    if o == "chi2_2x2":
+        if len(nums) != 4 or any(x < 0 for x in nums):
+            raise ValueError("chi2_2x2 requires 4 non-negative counts: a b c d")
+        a, b, c, d = nums
+        tot = a + b + c + d
+        denom = (a + b) * (c + d) * (a + c) * (b + d)
+        if tot == 0 or denom == 0:
+            raise ValueError("degenerate 2x2 table")
+        chi2 = tot * ((a * d - b * c) ** 2) / denom
+        p_val = two_sided_z_p(math.sqrt(chi2))
+        or_val = round((a * d) / (b * c), 6) if (b * c) > 0 else None
+        return {"value": round(chi2, 6), "p": round(p_val, 6), "odds_ratio": or_val, "formula": f"chi2_2x2({a:g},{b:g},{c:g},{d:g})"}
+    raise ValueError(f"Unknown calc op {op!r}; supported: pct_change, kn_pct, ratio, diff, f1, sum, mean, ci95, t2, chi2_2x2")
