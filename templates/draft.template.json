@@ -1,0 +1,107 @@
+{
+  "source_key": "<copy-source_key-from-inspect-meta>",
+  "source_groups": {
+    "shared_cond": [
+      "P2:1-2",
+      "T1n:1"
+    ]
+  },
+  "answers": [
+    {
+      "question_id": "Q1",
+      "answer": "基于标准条件，实验组指标较对照组相对变化为 {{rel_pct}}%（此处填写覆盖全部子问的完整中文回答）。",
+      "conditions": [
+        "关键实验条件 1（温度、压力、取向、硬件或光源等）",
+        "关键统计口径（样本量 n、均值 ± 标准差、对照基准）"
+      ],
+      "status": "answered",
+      "calc": {
+        "rel_pct": {
+          "op": "drop_pct",
+          "a": {
+            "ref": "P5:1",
+            "literal": "25",
+            "context": "control group (25%)"
+          },
+          "b": {
+            "ref": "P5:1",
+            "literal": "15",
+            "context": "treated group (15%)"
+          },
+          "places": 1
+        }
+      },
+      "claims": [
+        {
+          "text": "论文实测结果或实验设定描述（保留精确数值、单位与条件）。",
+          "kind": "reported",
+          "refs": [
+            "@shared_cond",
+            "P5:1"
+          ]
+        },
+        {
+          "text": "以对照组 25% 为基准，处理组 15% 的相对降幅为 (25 - 15) / 25 × 100% = {{rel_pct}}%。",
+          "kind": "inferred",
+          "refs": [
+            "P5:1"
+          ]
+        },
+        {
+          "text": "作者认为/推测该性能变化源于某机制（作者解释用 reported 并显式归因）。",
+          "kind": "reported",
+          "refs": [
+            "R12"
+          ]
+        }
+      ],
+      "unanswered_parts": []
+    },
+    {
+      "question_id": "Q2",
+      "answer": "第一子问已有原文依据；第二子问因原文明确声明未测量或未报告而无法给出数值。",
+      "conditions": [
+        "本问成立条件（单题自足，不得省略依赖的跨段条件或表注）"
+      ],
+      "status": "partial",
+      "claims": [
+        {
+          "text": "已回答子问对应的原文事实。",
+          "kind": "reported",
+          "refs": [
+            "@shared_cond",
+            "P8"
+          ]
+        },
+        {
+          "text": "论文明确声明未测量某指标（也可用直接 evidence 方式逐字引用极短原文）。",
+          "kind": "reported",
+          "evidence": [
+            {
+              "paragraph_id": "P10",
+              "quote": "Exact verbatim substring from P10."
+            }
+          ]
+        }
+      ],
+      "unanswered_parts": [
+        "未回答子问名称：具体缺口原因（例如论文 P10 明确未测，或核查相关章节后通篇未报告）"
+      ]
+    }
+  ],
+  "coverage": {
+    "read_sections": [
+      "Abstract",
+      "Methods",
+      "Results",
+      "Table 1",
+      "Discussion"
+    ],
+    "unread_sections": [
+      {
+        "section": "Appendix",
+        "reason": "与当前问题无关或尚未审阅"
+      }
+    ]
+  }
+}

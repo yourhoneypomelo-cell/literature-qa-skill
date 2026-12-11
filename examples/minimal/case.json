@@ -1,0 +1,53 @@
+{
+  "case_id": "example-membrane-01",
+  "paper_id": "EX-MEM-2025",
+  "material_version": "v1",
+  "task": "仅依据给定英文论文段落回答下列中文问题，逐题给出可定位的原文依据、成立条件与未完成部分（本用例为自拟最小示意案例）。",
+  "paragraphs": [
+    {
+      "paragraph_id": "P1",
+      "section": "Abstract",
+      "text": "Graphene-oxide-modified polyamide (GO-PA) nanofiltration membranes were evaluated at 0.6 MPa for divalent salt removal."
+    },
+    {
+      "paragraph_id": "P2",
+      "section": "Methods",
+      "text": "Membrane coupons with an effective area of 12.5 cm^2 (n = 3 independent coupons per group) were compacted for 30 min prior to testing. All standard cross-flow filtration tests were performed at 0.6 MPa, 25 C, and pH 7.0 using a 1000 mg/L Na2SO4 feed solution."
+    },
+    {
+      "paragraph_id": "P3",
+      "section": "Results",
+      "text": "Under standard conditions, pure water permeance increased from 8.0 +/- 0.4 LMH/bar for pristine PA to 12.4 +/- 0.5 LMH/bar for 0.05 wt% GO-PA while Na2SO4 rejection remained comparable."
+    },
+    {
+      "paragraph_id": "P4",
+      "section": "Table 1",
+      "text": "Table 1 (standard cross-flow filtration): Pristine PA achieved 8.0 +/- 0.4 LMH/bar permeance and 97.2 +/- 0.3% Na2SO4 rejection; 0.05 wt% GO-PA achieved 12.4 +/- 0.5 LMH/bar and 97.6 +/- 0.2%; 0.10 wt% GO-PA achieved 10.1 +/- 0.6 LMH/bar and 94.8 +/- 0.5%*."
+    },
+    {
+      "paragraph_id": "P5",
+      "section": "Table 1 Note",
+      "text": "*Table 1 Note: Values are mean +/- SD across n = 3 coupons measured at 0.6 MPa and 25 C; for 0.10 wt% GO-PA, partial nanosheet agglomeration was observed by SEM and may create non-selective defects."
+    },
+    {
+      "paragraph_id": "P6",
+      "section": "Discussion",
+      "text": "The authors attribute the higher permeance of 0.05 wt% GO-PA to increased surface hydrophilicity (water contact angle decreased from 64 deg to 43 deg) and interlayer water nanochannels."
+    },
+    {
+      "paragraph_id": "P7",
+      "section": "Limitations",
+      "text": "Long-term fouling resistance beyond 24 h and chemical cleaning stability with NaOCl were not measured in this study."
+    }
+  ],
+  "questions": [
+    {
+      "question_id": "Q1",
+      "question": "在标准错流测试条件下，0.05 wt% GO-PA 膜相比原始 PA 膜的纯水渗透率提高了多少（含相对增幅）？作者如何解释该提升？"
+    },
+    {
+      "question_id": "Q2",
+      "question": "当 GO 负载量增至 0.10 wt% 时膜性能如何变化？此外，该膜在超过 24 小时长期运行及次氯酸钠（NaOCl）化学清洗下的稳定性指标分别是多少？"
+    }
+  ]
+}
