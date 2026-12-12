@@ -1,32 +1,32 @@
 #!/usr/bin/env python3
-"""litqa v5.0.3: Lean, evidence-anchored scientific literature QA CLI (Python stdlib only).
+"""litqa v5.1.2: Lean, evidence-anchored scientific literature QA CLI (Python stdlib only).
 
 Subcommands:
   prep     [--input /input] [--case ...] [--work /app/work] [--out /app/output]
            Ingest case.json + companion files under /input, validate paragraph manifest,
-           split multi-part questions (a)(b)(c), run 5 high-SNR conflict/table/errata/
-           limitation radars (scan.json), build <=6800-char / <=7200-byte chunks, write
-           early skeleton result.json, print <6.5KB digest with TASK_MD, CHUNKS & PACE.
+           split multi-part questions (a)(b)(c), run 5 core + 3 silent-when-clean radars
+           (scan.json), build <=6800-char / <=7200-byte chunks, write early skeleton
+           result.json, print <=7.4KB UTF-8 digest with CASE_INSTRUCTION, TASK_MD, CHUNKS & PACE.
   read     N [M] [--work /app/work] [--force]
-           Print reading chunk N (or N..M, strictly <7400 UTF-8 bytes) and log read paragraphs.
+           Print reading chunk N (or N..M, strictly <=7400 UTF-8 bytes) and log read paragraphs.
            Enforces closed-loop [PACE] hard gate at >=420s if 0 drafts written.
   show     ID[@seg] [ID2 ...] [--sents] [--work /app/work]
            Print full paragraph(s) (with optional sentence indices for compact refs); logged.
   grep     REGEX [--max K] [--work /app/work]
-           Smart-case regex search across all paragraphs; capped <7400 UTF-8 bytes; logged.
+           Smart-case regex search across all paragraphs (supports -i/-E/-F/-n/-e); <=7400 B; logged.
   scan     [module] [--work /app/work]
-           Inspect 5-radar pre-screen findings saved in scan.json.
+           Inspect radar pre-screen findings saved in scan.json.
   template [--work /app/work]
            Print compact pre-filled per-question JSON skeleton with exact question_ids & parts.
   final    [--work /app/work] [--out /app/output] [--strict] [--auto-quote] [--force]
            Merge ans_*.json + patch_*.json overrides, expand refs/@groups, run lossless
            verbatim + superscript/LaTeX + '...' elided (expanded to contiguous L1_elided_part)
-           + line-safe fuzzy quote grounding, enforce QUOTE check (with verbatim hint; opt-in
-           --auto-quote), check placeholders/attribution/absence/conflicts, guard monotonic
-           best checkpoint, and atomically write clean multi-line result.json, /app/answers.json,
-           answers.md, evidence_check.json, evidence-links.csv, and verify_qa.py.
+           + line-safe fuzzy quote grounding, enforce QUOTE/POLARITY/MATH/CITE_PARITY/
+           UNANSWERED_SYNC/NOEVIDENCE/PLACEHOLDER/CONFLICTS checks, guard monotonic best
+           checkpoint, and atomically write clean multi-line result.json, /app/answers.json,
+           answers.md, evidence_check.json, and evidence-links.csv (5 atomic deliverables).
   check    [--work /app/work] [--out /app/output] [--result ...]
-           Independently verify an existing result.json against index & contract.
+           Independently verify an existing result.json against index, enums, conflicts & contract.
 """
 
 from __future__ import annotations
@@ -36,10 +36,8 @@ import sys
 sys.dont_write_bytecode = True
 
 import csv
-import glob
 import io
 import json
-import math
 import os
 import pathlib
 import re
@@ -58,13 +56,12 @@ from guardrails import (
     configure_stdio,
     extract_claim_numbers_zero_fp,
     extract_companion_text,
-    extract_raw_numbers,
     ground_quote_fast_verbatim,
     ground_quote_in_paragraph,
     load_json_or_jsonl,
-    normalize_text,
     read_json_strict,
     read_text_safe,
+    safe_eval_expr,
     scan_placeholders,
     sha256_file,
     source_number_bank,
@@ -74,7 +71,7 @@ from guardrails import (
     write_text_atomic,
 )
 
-VERSION = "5.0.3"
+VERSION = "5.1.2"
 CHUNK_CHARS = 6800
 CHUNK_BYTES = 7200
 SEG_CHARS = 5800
@@ -595,7 +592,7 @@ def _find_referenced_files(case_obj: dict[str, Any], inp: pathlib.Path) -> tuple
     return found, missing
 
 
-# ------------------------------------------------------------------ 5-radar watchlist
+# ------------------------------------------------------------------ 5 core + 3 silent radars watchlist
 def _detect_orphan_numbers(paras: list[dict[str, Any]]) -> list[str]:
     body_nums: set[str] = set()
     for u in paras:
@@ -665,11 +662,6 @@ def _detect_table_sanity(paras: list[dict[str, Any]]) -> list[str]:
     return findings[:8]
 
 
-_THIRD_PARTY_CITE_RE = re.compile(
-    r"(?:\bet\s+al\.?\b|\b(?:previous|prior|earlier|other)\s+(?:stud(?:y|ies)|work|reports?|authors?)\b|"
-    r"\baccording\s+to\s+[A-Z][a-z]+|\[\d+(?:\s*[-,–]\s*\d+)*\]\s*(?:reported|found|showed|demonstrated|observed))",
-    re.I,
-)
 _THIRD_PARTY_FINDING_PROSE_RE = re.compile(
     r"(?:\bet\s+al\.?\s*(?:\(\d{4}\)|\[\d+(?:\s*[-,–]\s*\d+)*\])?\s*(?:reported|found|showed|observed|demonstrated|obtained|measured|achieved|proposed|suggested|noted|concluded)\b|"
     r"\b(?:previous|prior|earlier|other)\s+(?:stud(?:y|ies)|work|reports?|authors?)\s+(?:have\s+)?(?:reported|found|showed|observed|demonstrated|obtained|measured|achieved|suggested)\b|"
@@ -689,13 +681,37 @@ _SELF_STUDY_CUE_RE = re.compile(
     r"in\s+this\s+(?:study|work|paper)|here\s+we)\b",
     re.I,
 )
-_CONTROL_CTX_RE = re.compile(
-    r"\b(?:control\s+group|baseline|placebo|sham|unmodified|pristine|reference\s+(?:group|device|sample)|counterfactual)\b",
-    re.I,
-)
+_ZH_SPECULATION_CUE_RE = re.compile(r"(?:作者(?:认为|推测|推断|猜测|解释称|归因于)|可能源于|归因于)")
 _LOST_EQ_RE = re.compile(
     r"(?:(?:Eq(?:uation)?\.?|Formula)\s*\(?\d+\)?\s*[:=]\s*$|\[(?:equation|formula)\s+(?:omitted|missing|unavailable)\]|\?\?\?\s*=\s*\?\?\?)",
     re.I | re.M,
+)
+_NEG_RATIONALE_RE = re.compile(
+    r"\b(?:not\s+detected|undetected|below\s+(?:the\s+)?(?:limit\s+of\s+)?(?:detection|quantification)|"
+    r"(?:blank|negative|vehicle|sham)\s+control.{0,40}(?:no\s+|zero|unchanged|undetect)|"
+    r"(?:omitted|not\s+shown|not\s+reported|excluded)\s+(?:because|due\s+to|owing\s+to|since|as\s+(?:it|they|the)))\b",
+    re.I,
+)
+_STAT_GROUP_CELL_RE = re.compile(r"(?:^|\|)\s*\d+(?:\.\d+)?(?:\s*[±+-]\s*\d+(?:\.\d+)?)?\s*([a-g]{1,3})\s*(?=\||$)", re.M)
+_REV_INTERVAL_RE = re.compile(
+    r"(?:95%\s*CI|(?<![A-Za-z])CI|range)\s*[:=]?\s*[\[\(]?\s*(-?\d+(?:\.\d+)?)\s*(?:to|,|–|—)\s*(-?\d+(?:\.\d+)?)\s*[\]\)]?",
+    re.I,
+)
+_DF_RE = re.compile(r"\bF\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)")
+_TOTAL_N_RE = re.compile(r"(?<![A-Za-z])N\s*=\s*(\d{2,6})\b")
+_UNIT_FAMILIES: tuple[tuple[str, tuple[tuple[str, re.Pattern[str]], ...]], ...] = (
+    ("mass", (
+        ("kg", re.compile(r"\b\d+(?:\.\d+)?\s*kg\b")),
+        ("g", re.compile(r"\b\d+(?:\.\d+)?\s*g(?:/|\b)")),
+        ("mg", re.compile(r"\b\d+(?:\.\d+)?\s*mg(?:/|\b)")),
+        ("µg", re.compile(r"\b\d+(?:\.\d+)?\s*(?:µg|μg|ug)(?:/|\b)")),
+        ("ng", re.compile(r"\b\d+(?:\.\d+)?\s*ng(?:/|\b)")),
+    )),
+    ("molar", (
+        ("mM", re.compile(r"\b\d+(?:\.\d+)?\s*mM\b")),
+        ("µM", re.compile(r"\b\d+(?:\.\d+)?\s*(?:µM|μM|uM)\b")),
+        ("nM", re.compile(r"\b\d+(?:\.\d+)?\s*nM\b")),
+    )),
 )
 
 
@@ -705,6 +721,62 @@ def _detect_lost_equations(paras: list[dict[str, Any]]) -> list[str]:
         if u["role"] != "references" and _LOST_EQ_RE.search(u["text"]):
             lost_eq.append(f"{u['id']}: truncated or missing equation text — do not invent formula")
     return lost_eq[:6]
+
+
+def _detect_neg_rationale(paras: list[dict[str, Any]]) -> list[str]:
+    pids: list[str] = []
+    for u in paras:
+        if u["role"] != "references" and _NEG_RATIONALE_RE.search(u["text"]):
+            pids.append(u["id"])
+    return pids[:6]
+
+
+def _detect_stat_groups_and_scales(paras: list[dict[str, Any]]) -> list[str]:
+    notes: list[str] = []
+    for u in paras:
+        if u["role"] == "references":
+            continue
+        txt = u["text"]
+        if txt.count("|") >= 4 and "\n" in txt:
+            letters = {m.group(1) for m in _STAT_GROUP_CELL_RE.finditer(txt)}
+            if len(letters) >= 2 and sum(1 for _ in _STAT_GROUP_CELL_RE.finditer(txt)) >= 3:
+                notes.append(f"{u['id']}: lettered stat-group superscripts ({','.join(sorted(letters)[:4])}) — read ALL pairwise contrasts across every column")
+    body_blob = "\n".join(u["text"] for u in paras if u["role"] != "references")
+    for fam, units in _UNIT_FAMILIES:
+        present = [name for name, rx in units if rx.search(body_blob)]
+        # Flag only multi-order pairs spanning >= 10^3x (especially mg+ng, µg+ng, mg+µg, mM+nM, µM+nM)
+        if len(present) >= 2 and any(
+            (a in present and b in present)
+            for a, b in (("mg", "ng"), ("mg", "µg"), ("µg", "ng"), ("kg", "mg"), ("mM", "nM"), ("µM", "nM"))
+        ):
+            notes.append(f"multi-order {fam} units ({'/'.join(present)}) — compute scale conversions via python3 -c")
+    return notes[:4]
+
+
+def _detect_bounds_and_df(paras: list[dict[str, Any]]) -> list[str]:
+    findings: list[str] = []
+    max_n: tuple[int, str] | None = None
+    df_hits: list[tuple[str, int, int]] = []
+    for u in paras:
+        if u["role"] == "references":
+            continue
+        txt = u["text"].replace("\u2212", "-")
+        for m in _REV_INTERVAL_RE.finditer(txt):
+            lo, hi = float(m.group(1)), float(m.group(2))
+            if lo > hi + 1e-9:
+                findings.append(f"{u['id']}: reversed CI/range [{m.group(1)}, {m.group(2)}] (check dropped sign/typo)")
+        for m in _TOTAL_N_RE.finditer(txt):
+            nv = int(m.group(1))
+            if max_n is None or nv > max_n[0]:
+                max_n = (nv, u["id"])
+        for m in _DF_RE.finditer(txt):
+            df_hits.append((u["id"], int(m.group(1)), int(m.group(2))))
+    if max_n and df_hits:
+        for pid, d1, d2 in df_hits:
+            if d2 > max_n[0] + 1:
+                findings.append(f"{pid}: F({d1},{d2}) exceeds max stated N={max_n[0]} ({max_n[1]}) — check unit-of-analysis/N conflict")
+                break
+    return findings[:4]
 
 
 def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
@@ -797,6 +869,7 @@ def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
 
     return {
         "tables": table_pids,
+        "table_map": tables,
         "figures": fig_pids,
         "table_note_links": table_note_links,
         "errata_pids": errata_pids[:8],
@@ -804,6 +877,9 @@ def _detect_watchlist(paras: list[dict[str, Any]]) -> dict[str, Any]:
         "orphan_numbers": _detect_orphan_numbers(paras),
         "table_sanity": _detect_table_sanity(paras),
         "lost_equations": _detect_lost_equations(paras),
+        "neg_rationale_pids": _detect_neg_rationale(paras),
+        "stat_groups_scales": _detect_stat_groups_and_scales(paras),
+        "bounds_and_df": _detect_bounds_and_df(paras),
     }
 
 
@@ -1098,7 +1174,13 @@ def cmd_prep(args: list[str]) -> int:
         "output_contract": case_obj.get("output_contract") if isinstance(case_obj.get("output_contract"), dict) else {},
         "title": src.get("title") or case_obj.get("title") or file_meta.get("title"),
         "doi": src.get("doi") or case_obj.get("doi") or file_meta.get("doi"),
-        "task_instruction": case_obj.get("task_instruction") or "",
+        "task_instruction": str(
+            case_obj.get("task_instruction")
+            or case_obj.get("task_instructions")
+            or case_obj.get("instruction")
+            or case_obj.get("instructions")
+            or ""
+        ).strip(),
         "watchlist": watchlist,
     }
     write_json_atomic(_wpath(work_str, "index.json"), index, indent=1)
@@ -1115,7 +1197,7 @@ def cmd_prep(args: list[str]) -> int:
     # Write non-overwriting honest early skeleton checkpoint immediately
     _finalize(work_str, out_str, skeleton=True, quiet=True, strict=False)
 
-    # Print compact <6 KB digest
+    # Print compact <=7.4 KB UTF-8 digest
     lines: list[str] = [
         f"litqa {VERSION} prep OK",
         f"case_id={case_id} | paper_id={paper_id} | material_version={material_version}",
@@ -1123,6 +1205,9 @@ def cmd_prep(args: list[str]) -> int:
     if index.get("title"):
         lines.append(f"title: {str(index['title'])[:160]}")
     lines.append(f"material: {len(paras)} paragraphs ({len(body)} body, {len(refs)} refs) from {index['material_files']}")
+    if index.get("task_instruction"):
+        ti_clean = re.sub(r"\s+", " ", str(index["task_instruction"])).strip()
+        lines.append(f"CASE_INSTRUCTION: {ti_clean[:560]}")
     for w in warnings[:10]:
         lines.append(f"WARNING {w}")
 
@@ -1172,6 +1257,12 @@ def cmd_prep(args: list[str]) -> int:
         tail_lines.append("CHECK TABLE_SANITY (arithmetic inconsistency — verify & record as conflict if relevant):")
         for item in watchlist["table_sanity"][:5]:
             tail_lines.append("  " + item)
+    if watchlist.get("neg_rationale_pids"):
+        tail_lines.append(f"WATCH NEG_CONTROL/OMISSION_RATIONALE: {', '.join(watchlist['neg_rationale_pids'])}")
+    if watchlist.get("stat_groups_scales"):
+        tail_lines.append("WATCH STAT_GROUPS/UNIT_SCALES: " + " | ".join(watchlist["stat_groups_scales"][:3]))
+    if watchlist.get("bounds_and_df"):
+        tail_lines.append("CHECK BOUNDS_AND_DF: " + " | ".join(watchlist["bounds_and_df"][:3]))
 
     n_chunks = len(chunks)
     chunk_brief = ", ".join(
@@ -1185,14 +1276,14 @@ def cmd_prep(args: list[str]) -> int:
         try:
             t_raw = re.sub(r"\s+", " ", task_md_path.read_text(encoding="utf-8", errors="replace")).strip()
             if t_raw:
-                tail_lines.append(f"\nTASK_MD: {t_raw[:360]}")
+                tail_lines.append(f"\nTASK_MD: {t_raw[:480]}")
         except Exception:
             pass
     tail_lines.append(f"\nCHUNKS ({n_chunks}): {chunk_brief}")
     if n_chunks <= 4:
-        tail_lines.append(f"PACE: compact paper ({n_chunks} chunks) -> read 1..{n_chunks} (1/call), 1 batched grep/python check, then write 1 question/turn (NEVER parallel ans_1+ans_2 calls!) + final (target 12-16 req; never punt conditions).")
+        tail_lines.append(f"PACE: compact paper ({n_chunks} chunks) -> read 1..{n_chunks} (1/call), 1 batched grep/python check, then write 1 question/turn (NEVER parallel ans_1+ans_2!) + final (target 12-16 req; accuracy > brevity; never punt conditions).")
     else:
-        tail_lines.append(f"PACE: long paper ({n_chunks} chunks) -> read 1..{n_chunks} (1/call, NEVER chain `;`), 1-2 sweeps, then write 1 question/turn (NEVER parallel ans_1+ans_2 calls — 16k limit!) + final (target 16-24 req).")
+        tail_lines.append(f"PACE: long paper ({n_chunks} chunks) -> read 1..{n_chunks} (1/call, NEVER chain `;`), 1-2 sweeps, then write 1 question/turn (NEVER parallel ans_1+ans_2 — 16k limit!) + final (target 16-24 req; accuracy > brevity).")
     tail_lines.append(f"SKELETON: {out / 'result.json'} written (status=partial until `final`).")
     tail_lines.append(_clock_line(work_str, index))
 
@@ -1469,19 +1560,22 @@ def cmd_template(args: list[str]) -> int:
 
 # ------------------------------------------------------------------ ref expansion
 def _expand_refs(
-    refs: list[str],
-    groups: dict[str, list[str]],
+    refs: list[Any],
+    groups: dict[str, list[Any]],
     by: dict[str, dict[str, Any]],
 ) -> tuple[list[dict[str, str]], list[str]]:
-    """Expand compact refs like 'P12:2', 'P12:2-4', 'P12', '@cond' to exact verbatim quotes."""
+    """Expand compact refs ('P12:2', 'P12:2-4', 'P12', '@cond') or dict items to verbatim quotes."""
     expanded: list[dict[str, str]] = []
     errs: list[str] = []
 
-    def _flatten(items: list[str], depth: int = 0) -> list[str]:
+    def _flatten(items: list[Any], depth: int = 0) -> list[Any]:
         if depth > 4:
             return []
-        out: list[str] = []
+        out: list[Any] = []
         for it in items:
+            if isinstance(it, dict):
+                out.append(it)
+                continue
             s = str(it or "").strip()
             if not s:
                 continue
@@ -1497,6 +1591,17 @@ def _expand_refs(
 
     seen_ev: set[tuple[str, str]] = set()
     for token in _flatten(refs):
+        if isinstance(token, dict):
+            pid = str(token.get("paragraph_id") or token.get("pid") or "").strip()
+            quote = str(token.get("quote") or "").strip()
+            if not pid:
+                errs.append(f"group evidence dict missing paragraph_id: {token!r}")
+                continue
+            key = (pid, quote)
+            if key not in seen_ev:
+                seen_ev.add(key)
+                expanded.append({"paragraph_id": pid, "quote": quote})
+            continue
         if ":" in token:
             pid, span_spec = token.rsplit(":", 1)
             pid = pid.strip()
@@ -1545,9 +1650,11 @@ def _expand_refs(
     return expanded, errs
 
 
-def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[str]]:
+def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[Any]], list[str]]:
     wdir = _wpath(work)
-    groups: dict[str, list[str]] = {}
+    groups: dict[str, list[Any]] = {}
+    items: list[dict[str, Any]] = []
+    errs: list[str] = []
     gp = wdir / "source_groups.json"
     if gp.is_file():
         try:
@@ -1555,9 +1662,11 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
             if isinstance(raw_g, dict):
                 for k, v in raw_g.items():
                     if isinstance(v, list):
-                        groups[str(k)] = [str(x) for x in v]
-        except Exception:
-            pass
+                        groups[str(k)] = [x if isinstance(x, dict) else str(x) for x in v]
+            else:
+                errs.append("source_groups.json: root must be a JSON object")
+        except Exception as exc:
+            errs.append(f"source_groups.json: invalid JSON ({exc})")
 
     cand_files: list[pathlib.Path] = []
     seen_p: set[str] = set()
@@ -1567,8 +1676,6 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
                 seen_p.add(str(fp))
                 cand_files.append(fp)
 
-    items: list[dict[str, Any]] = []
-    errs: list[str] = []
     for fp in cand_files:
         try:
             obj = read_json_strict(fp)
@@ -1578,7 +1685,7 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
         if isinstance(obj, dict) and isinstance(obj.get("source_groups"), dict):
             for k, v in obj["source_groups"].items():
                 if isinstance(v, list):
-                    groups[str(k)] = [str(x) for x in v]
+                    groups[str(k)] = [x if isinstance(x, dict) else str(x) for x in v]
         if isinstance(obj, dict) and isinstance(obj.get("answers"), list):
             items.extend(x for x in obj["answers"] if isinstance(x, dict))
         elif isinstance(obj, dict) and obj.get("question_id"):
@@ -1615,7 +1722,16 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
                 if not tgt:
                     errs.append(f"{pf.name}: patch target question_id {pqid!r} not found")
                     continue
-                for sk in ("status", "answer", "conditions", "unanswered_parts", "not_reported", "conflicts"):
+                _ALLOWED_PATCH_KEYS = {
+                    "question_id", "status", "answer", "conditions", "claims",
+                    "unanswered_parts", "not_reported", "conflicts",
+                    "add_conditions", "add_unanswered_parts", "add_not_reported",
+                    "add_conflicts", "delete_claims", "replace_claims", "add_claims",
+                }
+                unk_keys = sorted(k for k in patch if k not in _ALLOWED_PATCH_KEYS)
+                if unk_keys:
+                    errs.append(f"{pf.name}: unsupported patch key(s) {unk_keys} (use claims/replace_claims/add_claims/delete_claims/status/answer/conditions/not_reported/unanswered_parts/conflicts)")
+                for sk in ("status", "answer", "conditions", "claims", "unanswered_parts", "not_reported", "conflicts"):
                     if sk in patch:
                         tgt[sk] = patch[sk]
                 if isinstance(patch.get("add_conditions"), list):
@@ -1636,6 +1752,7 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
                     tgt["claims"] = kept
                 if isinstance(patch.get("replace_claims"), dict):
                     rep_map = patch["replace_claims"]
+                    matched_rep: set[str] = set()
                     new_cl = []
                     for ci, cl in enumerate(tgt.get("claims") or [], 1):
                         cid = str(cl.get("claim_id") or f"{pqid}-C{ci}") if isinstance(cl, dict) else ""
@@ -1643,13 +1760,18 @@ def _load_drafts(work: str) -> tuple[list[dict[str, Any]], dict[str, list[str]],
                             merged = dict(cl)
                             merged.update(rep_map[cid])
                             new_cl.append(merged)
+                            matched_rep.add(cid)
                         elif str(ci) in rep_map and isinstance(rep_map[str(ci)], dict):
                             merged = dict(cl)
                             merged.update(rep_map[str(ci)])
                             new_cl.append(merged)
+                            matched_rep.add(str(ci))
                         else:
                             new_cl.append(cl)
                     tgt["claims"] = new_cl
+                    unmatched_rep = sorted(k for k in rep_map if k not in matched_rep)
+                    if unmatched_rep:
+                        errs.append(f"{pf.name}: replace_claims id(s) {unmatched_rep} not found in {pqid}")
                 if isinstance(patch.get("add_claims"), list):
                     tgt.setdefault("claims", []).extend(x for x in patch["add_claims"] if isinstance(x, dict))
     return items, groups, errs
@@ -1765,22 +1887,38 @@ def _ground_across_corpus(
 
 
 # ------------------------------------------------------------------ companion emitters
+def _flat_md_quote(q: str) -> str:
+    return re.sub(r"\s*\r?\n\s*", " / ", str(q or "").strip())
+
+
 def _write_answers_md(out_dir: pathlib.Path, result: dict[str, Any], idx: dict[str, Any], check: dict[str, Any]) -> None:
+    paper_id = result.get("paper_id") or idx.get("paper_id") or "unknown"
+    case_id = result.get("case_id") if "case_id" in result else idx.get("case_id")
+    mat_ver = result.get("material_version") or idx.get("material_version") or ""
+    overall_st = result.get("status") or "partial"
     lines = [
-        f"# Literature QA Report — {idx.get('title') or result['paper_id']}",
+        f"# Literature QA Report — {idx.get('title') or paper_id}",
         "",
-        f"- **case_id**: `{result['case_id']}` | **paper_id**: `{result['paper_id']}` | "
-        f"**material_version**: `{result['material_version']}` | **status**: **{result['status']}** | **skill**: `literature-qa {VERSION}`",
+        f"- **case_id**: `{case_id}` | **paper_id**: `{paper_id}` | "
+        f"**material_version**: `{mat_ver}` | **status**: **{overall_st}** | **skill**: `literature-qa {VERSION}`",
         "",
     ]
-    for a in result["answers"]:
-        lines += [f"## {a['question_id']} [{a['status']}]", "", f"**Q:** {a.get('question', '')}", "", f"**A:** {a['answer']}", ""]
+    for a in result.get("answers") or []:
+        lines += [f"## {a.get('question_id')} [{a.get('status')}]", "", f"**Q:** {a.get('question', '')}", "", f"**A:** {a.get('answer', '')}", ""]
+        if a.get("status_note"):
+            lines += [f"> *Status reconciliation*: {a['status_note']}", ""]
         if a.get("conditions"):
-            lines += ["**Conditions:** " + "; ".join(str(x) for x in a["conditions"]), ""]
+            lines += ["**Conditions:**"] + [f"- {str(x)}" for x in a["conditions"]] + [""]
         for c in a.get("claims") or []:
-            ev_s = "; ".join(f"`{e['paragraph_id']}` \"{e['quote']}\" ({e.get('verified')})" for e in c.get("evidence") or [])
             pt = f", part {c['part']}" if c.get("part") else ""
-            lines.append(f"- `{c['claim_id']}` ({c['kind']}/{c['basis']}{pt}): {c['text']} <- {ev_s or 'no evidence'}")
+            lines.append(f"- **`{c.get('claim_id')}`** ({c.get('kind')}/{c.get('basis')}{pt}): {c.get('text', '')}")
+            evs = c.get("evidence") or []
+            if evs:
+                for e in evs:
+                    ml = f"/{e['match_level']}" if e.get("match_level") else ""
+                    lines.append(f"  - `{e.get('paragraph_id')}` ({e.get('verified')}{ml}): \"{_flat_md_quote(e.get('quote', ''))}\"")
+            else:
+                lines.append("  - *(no evidence)*")
         for n in a.get("not_reported") or []:
             lines.append(f"- **Not reported** (part {n.get('part') or '-'}): {n.get('item')} | searched `{n.get('searched')}` -> hits `{n.get('search_hits')}`")
         for u in a.get("unanswered_parts") or []:
@@ -1789,17 +1927,61 @@ def _write_answers_md(out_dir: pathlib.Path, result: dict[str, Any], idx: dict[s
             else:
                 lines.append(f"- **Unanswered**: {u}")
         for cf in a.get("conflicts") or []:
-            lines.append(f"- **Conflict**: {cf.get('what')} | A: `{cf.get('a', {}).get('paragraph_id')}` vs B: `{cf.get('b', {}).get('paragraph_id')}` | Resolution: {cf.get('resolution')}")
+            sa = cf.get("a") if isinstance(cf.get("a"), dict) else {}
+            sb = cf.get("b") if isinstance(cf.get("b"), dict) else {}
+            lines.append(f"- **Conflict**: {cf.get('what')}")
+            lines.append(f"  - Side A `{sa.get('paragraph_id')}` ({sa.get('verified')}): \"{_flat_md_quote(sa.get('quote', ''))}\"")
+            lines.append(f"  - Side B `{sb.get('paragraph_id')}` ({sb.get('verified')}): \"{_flat_md_quote(sb.get('quote', ''))}\"")
+            lines.append(f"  - **Resolution**: {cf.get('resolution')}")
         lines.append("")
-    cv = result["coverage"]
-    lines += ["## Coverage", "", f"- **Body read**: {cv.get('paragraphs_read')}", ""]
+
+    cv = result.get("coverage") if isinstance(result.get("coverage"), dict) else {}
+    lines += ["## Coverage & Provenance", "", f"- **Body read**: {cv.get('paragraphs_read', 'unknown')}"]
+    read_secs = cv.get("read_sections") or []
+    if read_secs:
+        lines.append("- **Read sections**: " + "; ".join(f"`{s['section']}` ({s['paragraphs']}, {s['read']}/{s['total']})" for s in read_secs))
+    part_secs = cv.get("partially_read_sections") or []
+    if part_secs:
+        lines.append("- **Partially read sections**: " + "; ".join(f"`{s['section']}` ({s['paragraphs']}, {s['read']}/{s['total']})" for s in part_secs))
     for sec in cv.get("unread_sections") or []:
-        lines.append(f"- Unread `{sec['section']}` ({sec['paragraphs']}): {sec.get('reason')}")
-    lines += ["", "## Verification Summary", "", f"```json\n{json.dumps(result['verification'], ensure_ascii=False, indent=2)}\n```", ""]
+        lines.append(f"- **Unread** `{sec['section']}` ({sec['paragraphs']}): {sec.get('reason')}")
+    kw_s = cv.get("keyword_searches") or []
+    if kw_s:
+        lines.append("- **Keyword searches**: " + "; ".join(f"`/{s.get('pattern')}/` ({s.get('hits')} hits)" for s in kw_s[-15:]))
+    mat_w = cv.get("material_warnings") or []
+    if mat_w:
+        lines.append("- **Material warnings**: " + "; ".join(str(w) for w in mat_w))
+    prov = result.get("provenance") if isinstance(result.get("provenance"), dict) else {}
+    mhashes = prov.get("material_hashes") or {}
+    if mhashes:
+        lines.append("- **Material SHA-256 (16-hex)**: " + ", ".join(f"`{k}`=`{v}`" for k, v in mhashes.items()))
+
+    ver = result.get("verification") if isinstance(result.get("verification"), dict) else {}
+    lines += [
+        "",
+        "## Verification Summary",
+        "",
+        "| Metric | Value |",
+        "|---|---:|",
+    ]
+    for vk, vv in ver.items():
+        lines.append(f"| `{vk}` | `{vv}` |")
+    lines.append("")
+    if check.get("repairs"):
+        lines.append("### Automated Repairs")
+        for rp in check["repairs"][:20]:
+            lines.append(f"- {rp}")
+        lines.append("")
+    if check.get("advisories"):
+        lines.append("### Advisories")
+        for adv in check["advisories"][:15]:
+            lines.append(f"- {adv}")
+        lines.append("")
     if check.get("problems"):
         lines.append("### Open Problems")
         for p in check["problems"]:
             lines.append(f"- {p}")
+        lines.append("")
     write_text_atomic(out_dir / "answers.md", "\n".join(lines))
 
 
@@ -1813,53 +1995,101 @@ def _write_evidence_csv(out_dir: pathlib.Path, rows: list[dict[str, Any]]) -> No
     write_text_atomic(out_dir / "evidence-links.csv", buf.getvalue())
 
 
-def _emit_verify_qa_py(out_dir: pathlib.Path) -> None:
-    code = '''#!/usr/bin/env python3
-"""Standalone zero-dependency verifier for literature-qa v5.0.3 deliverables."""
-from __future__ import annotations
-import sys
-sys.dont_write_bytecode = True
-import argparse, json, pathlib
+# ------------------------------------------------------------------ deterministic polarity & inline-math guards
+_UNIT_OPT = r"(%|LMH/bar|mg/L|μg/L|µg/L|ng/L|mM|μM|µM|nM|MPa|GPa|kPa|Pa|°C|K|eV|nm|μm|µm|mm|cm|ms|kg|mg|μg|µg|ng)?"
+_ZH_POLARITY_RE = re.compile(
+    r"(?:从|由)\s*([-−+]?\d+(?:\.\d+)?)\s*" + _UNIT_OPT +
+    r"\s*(增加|上升|升高|增长|下降|降低|减少|跌落)(?:至|到)\s*([-−+]?\d+(?:\.\d+)?)\s*" + _UNIT_OPT
+)
+_EN_POLARITY_RE = re.compile(
+    r"\b(increased|rose|grew|decreased|dropped|declined|fell|reduced)\s+from\s+"
+    r"([-−+]?\d+(?:\.\d+)?)\s*" + _UNIT_OPT + r"\s+to\s+([-−+]?\d+(?:\.\d+)?)\s*" + _UNIT_OPT + r"\b",
+    re.I,
+)
+_UP_VERBS = {"增加", "上升", "升高", "增长", "increased", "rose", "grew"}
+_DOWN_VERBS = {"下降", "降低", "减少", "跌落", "decreased", "dropped", "declined", "fell", "reduced"}
+_INLINE_EXPR_RE = re.compile(
+    r"(?<![A-Za-z0-9_.^±+\-−*/×÷,(%])"
+    r"(\(?\s*[-−+]?\d+(?:\.\d+)?%?(?:\s*[-−+*/×÷]\s*\(?\s*[-−+]?\d+(?:\.\d+)?%?\s*\)?){1,6}\s*\)?)"
+    r"\s*(?<![!<>≠≈~])=\s*(?![=<>])([-−+]?\d+(?:\.\d+)?)(%)?(?![A-Za-z0-9_.\^×x/÷*+]|\s*[×x/÷*+\-−=])"
+)
+_QUOTED_ERR_CTX_RE = re.compile(r"(?:(?:原文|作者)(?:写|称|声称|报告)|误(?:写|算|标)|声称|stated|reported|claims?\s+that|instead\s+of|而非|实际应为)\s*$", re.I)
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description="Verify result.json schema, status/kind enums, and quote grounding flags.")
-    ap.add_argument("--result", default=str(pathlib.Path(__file__).resolve().parent / "result.json"))
-    args = ap.parse_args()
-    res = json.loads(pathlib.Path(args.result).read_text(encoding="utf-8"))
-    answers = res.get("answers") or []
-    errors: list[str] = []
-    if not answers:
-        errors.append("answers[] is empty")
-    claims_n = 0
-    ev_n = 0
-    for a in answers:
-        qid = a.get("question_id")
-        st = a.get("status")
-        if st not in ("answered", "partial", "insufficient_evidence", "input_error"):
-            errors.append(f"{qid}: invalid status={st!r}")
-        if st == "answered" and not (a.get("claims") or []):
-            errors.append(f"{qid}: status=answered has 0 claims")
-        for c in a.get("claims") or []:
-            claims_n += 1
-            if c.get("kind") not in ("reported", "inferred"):
-                errors.append(f"{c.get('claim_id')}: invalid kind={c.get('kind')!r}")
-            for e in c.get("evidence") or []:
-                ev_n += 1
-                if e.get("verified") == "NOT_FOUND":
-                    errors.append(f"{c.get('claim_id')}: unverified quote in {e.get('paragraph_id')}")
-                if not e.get("paper_id"):
-                    errors.append(f"{c.get('claim_id')}: evidence missing paper_id")
-    print(f"VERIFY_QA | answers={len(answers)} | claims={claims_n} | evidence={ev_n} | errors={len(errors)}")
-    for err in errors:
-        print(f"  ERROR: {err}")
-    return 1 if errors else 0
+def _check_polarity_inversions(text: str) -> list[str]:
+    errs: list[str] = []
+    clean = str(text or "").replace("\u2212", "-")
+    for m in _ZH_POLARITY_RE.finditer(clean):
+        v1, u1, verb, v2, u2 = float(m.group(1)), (m.group(2) or ""), m.group(3), float(m.group(4)), (m.group(5) or "")
+        if u1 and u2 and u1.lower() != u2.lower():
+            continue
+        if verb in _UP_VERBS and v2 < v1 - 1e-9:
+            errs.append(f"upward verb '{verb}' contradicts {m.group(1)} -> {m.group(4)}")
+        elif verb in _DOWN_VERBS and v2 > v1 + 1e-9:
+            errs.append(f"downward verb '{verb}' contradicts {m.group(1)} -> {m.group(4)}")
+    for m in _EN_POLARITY_RE.finditer(clean):
+        verb, v1, u1, v2, u2 = m.group(1).lower(), float(m.group(2)), (m.group(3) or ""), float(m.group(4)), (m.group(5) or "")
+        if u1 and u2 and u1.lower() != u2.lower():
+            continue
+        if verb in _UP_VERBS and v2 < v1 - 1e-9:
+            errs.append(f"upward verb '{m.group(1)}' contradicts {m.group(2)} -> {m.group(4)}")
+        elif verb in _DOWN_VERBS and v2 > v1 + 1e-9:
+            errs.append(f"downward verb '{m.group(1)}' contradicts {m.group(2)} -> {m.group(4)}")
+    return errs
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
-'''
-    write_text_atomic(out_dir / "verify_qa.py", code)
+def _check_inline_math(text: str) -> list[str]:
+    errs: list[str] = []
+    clean = str(text or "")
+    for m in _INLINE_EXPR_RE.finditer(clean):
+        ctx_before = clean[max(0, m.start() - 28) : m.start()]
+        if _QUOTED_ERR_CTX_RE.search(ctx_before):
+            continue
+        raw_lhs, raw_rhs, rhs_pct = m.group(1).strip(), m.group(2).replace("\u2212", "-"), bool(m.group(3))
+        if raw_lhs.count("(") != raw_lhs.count(")"):
+            continue
+        if re.fullmatch(r"(?:19|20)\d{2}\s*[-−]\s*(?:19|20)\d{2}", raw_lhs):
+            continue
+        if re.fullmatch(r"\d+\s*/\s*\d+", raw_lhs) and not rhs_pct and "." not in raw_rhs:
+            continue
+        norm_lhs = raw_lhs.replace("×", "*").replace("÷", "/").replace("\u2212", "-")
+        try:
+            rhs = float(raw_rhs)
+        except Exception:
+            continue
+        # Evaluate both literal-percent-stripped (for e.g. 98.5% - 98.1% = 0.4, (a-b)/b*100% = 55%)
+        # and fraction-percent semantics (for e.g. 120 * 15% = 18, 50% * 20% = 10%, 1 - 20% = 80%).
+        candidates: list[float] = []
+        has_pct = "%" in norm_lhs
+        if has_pct:
+            expr_frac = re.sub(r"(\d+(?:\.\d+)?)%", r"(\1/100)", norm_lhs)
+            try:
+                v_frac = safe_eval_expr(expr_frac)
+                if rhs_pct:
+                    candidates.append(v_frac * 100.0)
+                else:
+                    candidates.append(v_frac)
+            except Exception:
+                pass
+            # Allow stripped % only for additive/pp differences or trailing * 100%
+            if not re.search(r"%\s*[*/]|[*/]\s*\d+(?:\.\d+)?%(?!\s*$)", norm_lhs) or re.search(r"\*\s*100%\s*$", norm_lhs):
+                try:
+                    candidates.append(safe_eval_expr(norm_lhs.replace("%", "")))
+                except Exception:
+                    pass
+        else:
+            try:
+                v_plain = safe_eval_expr(norm_lhs)
+                candidates.append(v_plain)
+                if rhs_pct and "* 100" not in norm_lhs and "*100" not in norm_lhs:
+                    candidates.append(v_plain * 100.0)
+            except Exception:
+                pass
+        if not candidates:
+            continue
+        if not any(abs(v - rhs) <= max(0.025 * abs(v), 0.06) for v in candidates):
+            errs.append(f"inline expr '{raw_lhs}' evaluates to {candidates[0]:.4g}, not {raw_rhs}{'%' if rhs_pct else ''}")
+    return errs
 
 
 # ------------------------------------------------------------------ core finalize
@@ -2103,6 +2333,17 @@ def _finalize(
                     advisories.append(
                         f"ATTRIBUTION {claim_id}: basis='measured' quotes third-party citation prose — verify whether basis should be 'cited_prior_work'"
                     )
+                elif _ZH_SPECULATION_CUE_RE.search(text):
+                    advisories.append(
+                        f"ATTRIBUTION {claim_id}: basis='measured' uses author-speculation wording — verify whether basis should be 'author_interpretation'"
+                    )
+
+            # Deterministic directional polarity & inline arithmetic consistency checks
+            for p_err in _check_polarity_inversions(text):
+                problems.append(f"POLARITY {claim_id}: {p_err}")
+            if basis == "reader_inference":
+                for m_err in _check_inline_math(text):
+                    problems.append(f"MATH {claim_id}: {m_err}")
 
             is_abs_claim = bool(
                 re.search(
@@ -2129,13 +2370,6 @@ def _finalize(
                 )
 
             claims_out.append(cl_obj)
-            for e in ev_out:
-                csv_rows.append({
-                    "question_id": qid, "status": d.get("status"), "claim_id": claim_id,
-                    "part": cl_obj["part"], "kind": kind, "basis": basis, "claim_text": text,
-                    "paper_id": e["paper_id"], "paragraph_id": e["paragraph_id"],
-                    "quote": e["quote"], "verified": e["verified"], "match_level": e.get("match_level"),
-                })
 
         # Unanswered parts & absence regex re-execution
         unans_out: list[dict[str, Any]] = []
@@ -2169,6 +2403,10 @@ def _finalize(
                     "searched": str(nr.get("searched") or nr.get("search") or "").strip(),
                 }
                 if rec_nr["searched"]:
+                    if re.fullmatch(r"\d{1,2}", rec_nr["searched"]):
+                        advisories.append(
+                            f"REGEX_NOISE {qid}({rec_nr['part'] or '-'}): bare short digit regex /{rec_nr['searched']}/ — pair with unit or keyword"
+                        )
                     try:
                         rx = _smart_regex(rec_nr["searched"])
                         hits = [k for k, x in by.items() if x["role"] != "references" and rx.search(x["text"])]
@@ -2200,26 +2438,38 @@ def _finalize(
 
         # Dual-side conflicts verification
         conflicts_out: list[dict[str, Any]] = []
+        conflict_pids: set[str] = set()
         for cf in d.get("conflicts") or []:
             if not isinstance(cf, dict):
                 continue
             stats["conflicts_checked"] += 1
+            res_txt = str(cf.get("resolution") or cf.get("note") or "").strip()
             cf_rec: dict[str, Any] = {
                 "what": str(cf.get("what") or cf.get("item") or "").strip(),
-                "resolution": str(cf.get("resolution") or cf.get("note") or "").strip(),
+                "resolution": res_txt,
             }
+            for p_err in _check_polarity_inversions(res_txt):
+                problems.append(f"POLARITY {qid} conflict.resolution: {p_err}")
+            for m_err in _check_inline_math(res_txt):
+                advisories.append(f"MATH {qid} conflict.resolution: {m_err}")
             for side in ("a", "b"):
                 s_obj = cf.get(side)
                 if isinstance(s_obj, dict):
                     spid = str(s_obj.get("paragraph_id") or "").strip()
                     sqt = str(s_obj.get("quote") or "").strip()
                     g_rec, g_fix = _ground_across_corpus(spid, sqt, by, paper_id)
-                    g_rec.pop("_segments", None)
+                    segs = g_rec.pop("_segments", None)
+                    if segs and len(segs) == 1:
+                        g_rec["quote"] = segs[0]
                     cf_rec[side] = g_rec
+                    if g_rec.get("paragraph_id"):
+                        conflict_pids.add(g_rec["paragraph_id"])
                     if g_fix:
                         repairs.append(f"{qid} conflict.{side}: {g_fix}")
                     if g_rec["verified"] == "NOT_FOUND":
                         problems.append(f"FAILED {qid} conflict.{side}: quote not in {spid or '(none)'}")
+                    elif g_rec.get("match_level") == "L5_fuzzy":
+                        advisories.append(f"CONFLICT_FUZZY {qid} conflict.{side}: fuzzy-repaired in {g_rec.get('paragraph_id')} — verify operative clause intact")
             conflicts_out.append(cf_rec)
 
         # Bi-directional Table <-> Footnote & Erratum advisory
@@ -2255,12 +2505,69 @@ def _finalize(
         if st in ("partial", "insufficient_evidence") and not unans_out and not not_rep_out:
             unans_out.append({"part": None, "text": "Unspecified gap", "reason": "; ".join(status_notes) or "incomplete evidence"})
 
+        # UNANSWERED_SYNC: on partial questions, ensure researched not_reported items are reflected in unanswered_parts[]
+        if st == "partial" and not_rep_out:
+            unans_parts = {u.get("part") for u in unans_out if u.get("part")}
+            if not unans_out:
+                problems.append(
+                    f"UNANSWERED_SYNC {qid}: status=partial has {len(not_rep_out)} not_reported item(s) but unanswered_parts[] is empty — itemize each missing ask in unanswered_parts[]"
+                )
+            else:
+                missing_nr_parts = sorted({str(nr.get("part")) for nr in not_rep_out if nr.get("part") and nr.get("part") not in unans_parts})
+                if missing_nr_parts and len(unans_out) < len(not_rep_out):
+                    problems.append(
+                        f"UNANSWERED_SYNC {qid}: not_reported part(s) {missing_nr_parts} missing from unanswered_parts[] — itemize each missing ask separately"
+                    )
+                elif len(unans_out) < len(not_rep_out):
+                    advisories.append(
+                        f"UNANSWERED_SYNC {qid}: {len(not_rep_out)} not_reported items vs {len(unans_out)} unanswered_parts — verify distinct gaps were not merged"
+                    )
+
+        # CITE_PARITY: ensure explicit paragraph IDs (and tables) cited in answer/conditions appear in this question's own evidence[]
+        ans_text_clean = str(d.get("answer") or "").strip()
+        conds_clean = [str(x).strip() for x in (d.get("conditions") or []) if str(x).strip()]
+        q_all_cited = q_cited_pids | conflict_pids
+        prose_blob = ans_text_clean + "\n" + "\n".join(conds_clean)
+        mentioned_pids: list[str] = []
+        for pm in re.finditer(r"\b((?:P|S|T|F|Para|Sec)\d+[A-Za-z]?)\b", prose_blob):
+            pid = pm.group(1)
+            before_pid = prose_blob[max(0, pm.start() - 16) : pm.start()]
+            after_pid = prose_blob[pm.end() : min(len(prose_blob), pm.end() + 20)]
+            if re.search(
+                r"(?:未在|不含|并非|未见于|不在|[–—\-~]|\.\.|至|到|Degussa|Evonik|Aeroxide|macro[- ]?|micro[- ]?|weighted[- ]?|宏|微)\s*$",
+                before_pid,
+                re.I,
+            ):
+                continue
+            if re.match(
+                r"^\s*(?:[–—\-~]|\.\.|至|到|(?:\(\s*)?TiO2|HT\b|DM\b|-?\s*score\b|分数|得分|值|[:=]\s*(?:0?\.\d|\d+(?:\.\d+)?\s*%))",
+                after_pid,
+                re.I,
+            ):
+                continue
+            if pid in by and by[pid]["role"] != "references" and pid not in mentioned_pids:
+                mentioned_pids.append(pid)
+        uncited_pids = [pid for pid in mentioned_pids if pid not in q_all_cited]
+        if uncited_pids and claims_out:
+            problems.append(
+                f"CITE_PARITY {qid}: answer/conditions cite {uncited_pids[:4]} not present in {qid}'s claims[].evidence[] — attach verbatim quote(s) inside {qid}"
+            )
+        tmap = watchlist.get("table_map") if isinstance(watchlist.get("table_map"), dict) else {}
+        if tmap and claims_out:
+            for tm in _TABLE_ID_RE.finditer(prose_blob):
+                tpid = tmap.get(tm.group(1).lower())
+                if tpid and tpid not in q_all_cited:
+                    advisories.append(
+                        f"CITE_PARITY {qid}: prose mentions Table {tm.group(1)} ({tpid}) absent from {qid}'s claims[].evidence[]"
+                    )
+                    break
+
         ans_rec: dict[str, Any] = {
             "question_id": qid,
             "question": q["question"],
             "status": st,
-            "answer": str(d.get("answer") or "").strip(),
-            "conditions": [str(x).strip() for x in (d.get("conditions") or []) if str(x).strip()],
+            "answer": ans_text_clean,
+            "conditions": conds_clean,
             "claims": claims_out,
             "unanswered_parts": unans_out,
             "not_reported": not_rep_out,
@@ -2269,6 +2576,17 @@ def _finalize(
         if status_notes:
             ans_rec["status_note"] = "; ".join(status_notes)
         answers_out.append(ans_rec)
+
+        # Emit CSV rows AFTER status reconciliation so evidence-links.csv always matches result.json status
+        for cl_obj in claims_out:
+            for e in cl_obj.get("evidence") or []:
+                csv_rows.append({
+                    "question_id": qid, "status": st, "claim_id": cl_obj["claim_id"],
+                    "part": cl_obj["part"], "kind": cl_obj["kind"], "basis": cl_obj["basis"],
+                    "claim_text": cl_obj["text"], "paper_id": e["paper_id"],
+                    "paragraph_id": e["paragraph_id"], "quote": e["quote"],
+                    "verified": e["verified"], "match_level": e.get("match_level"),
+                })
 
     for k in dmap:
         if k not in qids:
@@ -2348,7 +2666,7 @@ def _finalize(
                 "kind": c["kind"],
                 "basis": c["basis"],
                 "source_id": paper_id,
-                "location": [e["paragraph_id"] for e in c["evidence"]],
+                "location": list(dict.fromkeys(e["paragraph_id"] for e in c["evidence"])),
                 "evidence": c["evidence"],
             })
         for u in a["unanswered_parts"]:
@@ -2465,10 +2783,24 @@ def _finalize(
     contract_errs = [] if (skeleton or regressed_guard) else validate_contract_file(res_path, idx.get("case_obj"), _wpath(work_str))
     for ce in contract_errs:
         problems.append(f"CONTRACT {ce}")
+    if contract_errs and not skeleton and not regressed_guard and "verification" in final_result and isinstance(final_result["verification"], dict):
+        final_result["verification"]["open_problems"] = len(problems)
+        raw_result["verification"]["open_problems"] = len(problems)
+        write_json_atomic(res_path, final_result, indent=write_indent)
+        if legacy_written:
+            try:
+                write_json_atomic(legacy_path, final_result, indent=write_indent)
+            except OSError:
+                pass
 
     check_obj: dict[str, Any] = {
         "skill": "literature-qa",
         "version": VERSION,
+        "case_id": idx["case_id"],
+        "paper_id": idx["paper_id"],
+        "status": overall,
+        "per_question_status": {a["question_id"]: a["status"] for a in answers_out},
+        "paragraphs_read": coverage["paragraphs_read"],
         "elapsed_s": _elapsed_s(work_str),
         "stats": stats,
         "problems": problems,
@@ -2481,7 +2813,7 @@ def _finalize(
     write_json_atomic(out_dir / "evidence_check.json", check_obj, indent=2)
 
     if not skeleton and not regressed_guard:
-        _write_answers_md(out_dir, final_result, idx, check_obj)
+        _write_answers_md(out_dir, raw_result, idx, check_obj)
         _write_evidence_csv(out_dir, csv_rows)
 
     if not quiet:
@@ -2525,7 +2857,10 @@ def _finalize(
             else:
                 print(f"PROGRESS {drafted_q_cnt}/{len(qids)}: fix {len(draft_probs)} issue(s) above (or patch_<qid>.json), then write {', '.join(rem_q)}.")
         else:
-            print(f"FIX {len(problems)} problem(s) above (edit ans_*.json or write patch_<qid>.json) and re-run `final` (max 2 loops)")
+            print(
+                f"FIX {len(problems)} problem(s) above (edit ans_*.json or write patch_<qid>.json, e.g. "
+                '{"question_id":"Q1","replace_claims":{"Q1-C1":{"evidence":[...]}}}) and re-run `final` (max 2 loops)'
+            )
         wrote_list = f"{res_path}, {out_dir / 'answers.md'}, {out_dir / 'evidence_check.json'}, {out_dir / 'evidence-links.csv'}"
         if legacy_written:
             wrote_list += f", {legacy_path}"
@@ -2570,22 +2905,52 @@ def cmd_check(args: list[str]) -> int:
     idx = _need_index(work_str)
     rp = pathlib.Path(res_override) if res_override else (pathlib.Path(out_str) / "result.json")
     errs = validate_contract_file(rp, idx.get("case_obj"), _wpath(work_str))
-    res = read_json_strict(rp) if rp.is_file() else {}
+    res: dict[str, Any] = {}
+    if rp.is_file():
+        try:
+            parsed = read_json_strict(rp)
+            if isinstance(parsed, dict):
+                res = parsed
+        except Exception:
+            res = {}
     by = {u["id"]: u for u in idx["paragraphs"]}
     expected_qids = [q["question_id"] for q in idx["questions"]]
     got_qids = [a.get("question_id") for a in (res.get("answers") or []) if isinstance(a, dict)]
     for eq in expected_qids:
         if eq not in got_qids:
             errs.append(f"missing question_id {eq!r}")
+    _VALID_ST = {"answered", "partial", "insufficient_evidence", "input_error"}
+    _VALID_KIND = {"reported", "inferred"}
     for a in res.get("answers") or []:
         if not isinstance(a, dict):
             continue
+        qid = a.get("question_id")
+        if a.get("status") not in _VALID_ST:
+            errs.append(f"{qid}: invalid status {a.get('status')!r}")
         for c in a.get("claims") or []:
+            if not isinstance(c, dict):
+                errs.append(f"{qid}: non-object claim entry")
+                continue
+            if c.get("kind") not in _VALID_KIND:
+                errs.append(f"{c.get('claim_id')}: invalid kind {c.get('kind')!r}")
             for e in c.get("evidence") or []:
+                if not isinstance(e, dict):
+                    errs.append(f"{c.get('claim_id')}: non-object evidence entry")
+                    continue
                 pid = str(e.get("paragraph_id") or "")
                 qt = str(e.get("quote") or "")
                 if pid not in by or not ground_quote_in_paragraph(qt, by[pid]["text"])["matched"]:
                     errs.append(f"{c.get('claim_id')}: quote unverified in {pid!r}")
+        for cf in a.get("conflicts") or []:
+            if not isinstance(cf, dict):
+                continue
+            for side in ("a", "b"):
+                s_obj = cf.get(side)
+                if isinstance(s_obj, dict):
+                    spid = str(s_obj.get("paragraph_id") or "")
+                    sqt = str(s_obj.get("quote") or "")
+                    if spid not in by or not ground_quote_in_paragraph(sqt, by[spid]["text"])["matched"]:
+                        errs.append(f"{qid} conflict.{side}: quote unverified in {spid!r}")
     print(f"CHECK {'PASS' if not errs else 'FAIL'} | file={rp} | errors={len(errs)}")
     for e in errs[:20]:
         print(f"  ERROR: {e}")

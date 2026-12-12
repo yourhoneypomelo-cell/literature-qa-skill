@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deterministic 14-probe adversarial ablation suite for literature-qa v5.0.3.
+"""Deterministic 18-probe adversarial ablation suite for literature-qa v5.1.2.
 
 Tests every core guardrail on controlled synthetic fault injections (not official
 hidden Harbor cases). Zero external dependencies; runs in < 3 seconds.
@@ -289,6 +289,98 @@ def _probe_placeholder_and_monotonic_guard() -> tuple[bool, str]:
         return ok, f"preserved={preserved} ph_rc={r_ph.returncode} ph_probs={[p for p in chk_ph['problems'] if 'PLACEHOLDER' in p]}"
 
 
+def _probe_case_instruction_and_silent_radars() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        p = pathlib.Path(td)
+        inp, work, out = p / "in", p / "work", p / "out"
+        inp.mkdir()
+        case = {
+            "case_id": "ABL-RADAR",
+            "paper_id": "ABL-RADAR",
+            "task_instruction": "Preserve exact SI scaling and report negative controls.",
+            "paragraphs": [
+                {"paragraph_id": "P1", "section": "Methods", "text": "Total N = 30 samples; 5 mg/L and 120 ng/L; analyte Y was below the limit of detection and omitted because signal was noise."},
+                {"paragraph_id": "P2", "section": "Results", "kind": "table", "text": "Group | Yield\nA | 12.4 ± 0.5a\nB | 9.2 ± 0.4b\nC | 10.5 ± 0.3ab"},
+                {"paragraph_id": "P3", "section": "Results", "text": "ANOVA F(2, 85) = 5.1, effect -0.35 (95% CI: 0.42 to -0.28)."},
+            ],
+            "questions": [{"question_id": "Q1", "question": "Summarize results."}],
+        }
+        (inp / "case.json").write_text(json.dumps(case), encoding="utf-8")
+        r = _run_cmd(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+        ok = (
+            r.returncode == 0
+            and "CASE_INSTRUCTION: Preserve exact SI scaling" in r.stdout
+            and "WATCH NEG_CONTROL/OMISSION_RATIONALE: P1" in r.stdout
+            and "WATCH STAT_GROUPS/UNIT_SCALES:" in r.stdout
+            and "CHECK BOUNDS_AND_DF:" in r.stdout
+        )
+        return ok, f"rc={r.returncode} ci={'CASE_INSTRUCTION:' in r.stdout} neg={'NEG_CONTROL' in r.stdout} stat={'STAT_GROUPS' in r.stdout} df={'BOUNDS_AND_DF' in r.stdout}"
+
+
+def _probe_polarity_and_inline_math_guards() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        _, work, out, _ = _setup_demo(pathlib.Path(td))
+        d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
+        d1["claims"][1]["text"] = "渗透率从 12.4 升高至 8.0 LMH/bar，相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +5.5%。"
+        (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
+        r = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict"])
+        chk = json.loads((out / "evidence_check.json").read_text(encoding="utf-8"))
+        has_pol = any("POLARITY Q1-C2" in pr for pr in chk["problems"])
+        has_math = any("MATH Q1-C2" in pr for pr in chk["problems"])
+        return r.returncode == 1 and has_pol and has_math, f"rc={r.returncode} pol={has_pol} math={has_math}"
+
+
+def _probe_cite_parity_and_unanswered_sync() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        _, work, out, _ = _setup_demo(pathlib.Path(td))
+        d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
+        d1["conditions"].append("局限边界见 P7")
+        (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
+        d3 = json.loads((work / "litqa" / "ans_3.json").read_text(encoding="utf-8"))
+        d3["status"] = "partial"
+        d3["unanswered_parts"] = []
+        (work / "litqa" / "ans_3.json").write_text(json.dumps(d3, ensure_ascii=False), encoding="utf-8")
+        r = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict"])
+        chk = json.loads((out / "evidence_check.json").read_text(encoding="utf-8"))
+        has_cp = any("CITE_PARITY Q1" in pr for pr in chk["problems"])
+        has_us = any("UNANSWERED_SYNC Q3" in pr for pr in chk["problems"])
+        return r.returncode == 1 and has_cp and has_us, f"rc={r.returncode} cite_parity={has_cp} unans_sync={has_us}"
+
+
+def _probe_contract_clean_and_csv_sync() -> tuple[bool, str]:
+    with tempfile.TemporaryDirectory() as td:
+        p = pathlib.Path(td)
+        inp, work, out = p / "in", p / "work", p / "out"
+        inp.mkdir()
+        case = json.loads((DEMO / "case.json").read_text(encoding="utf-8"))
+        case["output_contract"] = {
+            "format": "json",
+            "identifiers": ["case_id", "paper_id"],
+            "claim": ["text", "kind", "evidence"],
+            "status": "answered|partial|insufficient_evidence|input_error",
+        }
+        (inp / "case.json").write_text(json.dumps(case, ensure_ascii=False), encoding="utf-8")
+        _run_cmd(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+        _run_cmd(["read", "1", "--work", str(work)])
+        for fn in ("ans_1.json", "ans_2.json", "ans_3.json"):
+            shutil.copy2(DEMO / fn, work / "litqa" / fn)
+        d1 = json.loads((work / "litqa" / "ans_1.json").read_text(encoding="utf-8"))
+        d1["unanswered_parts"] = [{"part": "b", "text": "open check", "reason": "not measured"}]
+        (work / "litqa" / "ans_1.json").write_text(json.dumps(d1, ensure_ascii=False), encoding="utf-8")
+        r = _run_cmd(["final", "--work", str(work), "--out", str(out), "--strict"])
+        res = json.loads((out / "result.json").read_text(encoding="utf-8"))
+        csv_txt = (out / "evidence-links.csv").read_text(encoding="utf-8")
+        ok = (
+            r.returncode == 0
+            and "claim" not in res
+            and "identifiers" not in res
+            and res["claims"][0]["location"] == ["P2", "P4", "P5"]
+            and "Q1,partial,Q1-C1" in csv_txt
+            and "Q1,answered,Q1-C1" not in csv_txt
+        )
+        return ok, f"rc={r.returncode} no_dup_claim={'claim' not in res} csv_partial={'Q1,partial,Q1-C1' in csv_txt}"
+
+
 def main() -> int:
     probes = [
         ("P01_dropped_question", _probe_dropped_question),
@@ -305,6 +397,10 @@ def main() -> int:
         ("P12_quote_num_guard_and_hint", _probe_quote_num_guard_and_opt_in_heal),
         ("P13_line_safe_fuzzy_and_multiline_json", _probe_line_safe_fuzzy_and_multiline_json),
         ("P14_placeholder_and_monotonic_guard", _probe_placeholder_and_monotonic_guard),
+        ("P15_case_instruction_and_silent_radars", _probe_case_instruction_and_silent_radars),
+        ("P16_polarity_and_inline_math_guards", _probe_polarity_and_inline_math_guards),
+        ("P17_cite_parity_and_unanswered_sync", _probe_cite_parity_and_unanswered_sync),
+        ("P18_contract_clean_and_csv_sync", _probe_contract_clean_and_csv_sync),
     ]
     passed = 0
     for name, fn in probes:

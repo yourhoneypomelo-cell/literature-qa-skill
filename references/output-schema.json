@@ -1,8 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/yourhoneypomelo-cell/literature-qa-skill/references/output-schema.json",
-  "title": "Evidence-Anchored Literature QA Result Schema (v5.0.3)",
+  "title": "Evidence-Anchored Literature QA Result Schema (v5.1.2)",
   "type": "object",
+  "$defs": {
+    "evidenceItem": {
+      "type": "object",
+      "required": ["paper_id", "paragraph_id", "quote", "verified"],
+      "properties": {
+        "paper_id": { "type": ["string", "integer"] },
+        "paragraph_id": { "type": "string" },
+        "quote": { "type": "string" },
+        "verified": { "type": "string", "enum": ["verbatim", "verbatim_id_repaired", "repaired_to_source", "NOT_FOUND"] },
+        "match_level": { "type": ["string", "null"] },
+        "section": { "type": ["string", "null"] }
+      }
+    }
+  },
   "required": [
     "case_id",
     "paper_id",
@@ -17,9 +31,9 @@
     "artifacts"
   ],
   "properties": {
-    "case_id": { "type": "string", "minLength": 1 },
-    "paper_id": { "type": "string", "minLength": 1 },
-    "material_version": { "type": "string" },
+    "case_id": { "type": ["string", "integer"] },
+    "paper_id": { "type": ["string", "integer"] },
+    "material_version": { "type": ["string", "integer"] },
     "status": {
       "type": "string",
       "enum": ["answered", "partial", "insufficient_evidence", "input_error"]
@@ -33,6 +47,7 @@
           "question_id": { "type": "string", "minLength": 1 },
           "question": { "type": "string" },
           "status": { "type": "string", "enum": ["answered", "partial", "insufficient_evidence", "input_error"] },
+          "status_note": { "type": "string" },
           "answer": { "type": "string" },
           "conditions": { "type": "array", "items": { "type": "string" } },
           "claims": {
@@ -49,27 +64,54 @@
                   "type": "string",
                   "enum": ["measured", "author_interpretation", "cited_prior_work", "reader_inference"]
                 },
+                "untraced_numbers": { "type": "array", "items": { "type": "string" } },
                 "evidence": {
                   "type": "array",
-                  "items": {
-                    "type": "object",
-                    "required": ["paper_id", "paragraph_id", "quote", "verified"],
-                    "properties": {
-                      "paper_id": { "type": "string" },
-                      "paragraph_id": { "type": "string" },
-                      "quote": { "type": "string" },
-                      "verified": { "type": "string", "enum": ["verbatim", "verbatim_id_repaired", "repaired_to_source", "NOT_FOUND"] },
-                      "match_level": { "type": ["string", "null"] },
-                      "section": { "type": ["string", "null"] }
-                    }
-                  }
+                  "items": { "$ref": "#/$defs/evidenceItem" }
                 }
               }
             }
           },
-          "unanswered_parts": { "type": "array" },
-          "not_reported": { "type": "array" },
-          "conflicts": { "type": "array" }
+          "unanswered_parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["text", "reason"],
+              "properties": {
+                "part": { "type": ["string", "null"] },
+                "text": { "type": "string" },
+                "reason": { "type": "string" },
+                "searched": { "type": "string" },
+                "search_hits": { "type": ["array", "string"] }
+              }
+            }
+          },
+          "not_reported": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["item", "searched"],
+              "properties": {
+                "part": { "type": ["string", "null"] },
+                "item": { "type": "string" },
+                "searched": { "type": "string" },
+                "search_hits": { "type": ["array", "string"] }
+              }
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["what", "resolution"],
+              "properties": {
+                "what": { "type": "string" },
+                "a": { "$ref": "#/$defs/evidenceItem" },
+                "b": { "$ref": "#/$defs/evidenceItem" },
+                "resolution": { "type": "string" }
+              }
+            }
+          }
         }
       }
     },
@@ -86,8 +128,63 @@
         "material_warnings": { "type": "array", "items": { "type": "string" } }
       }
     },
-    "claims": { "type": "array" },
-    "uncertainties": { "type": "array" },
+    "result": {
+      "type": "object",
+      "properties": {
+        "answers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["question_id", "status", "answer"],
+            "properties": {
+              "question_id": { "type": "string" },
+              "status": { "type": "string" },
+              "answer": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["claim_id", "question_id", "text", "kind", "basis", "source_id", "location", "evidence"],
+        "properties": {
+          "claim_id": { "type": "string" },
+          "question_id": { "type": "string" },
+          "part": { "type": ["string", "null"] },
+          "text": { "type": "string" },
+          "kind": { "type": "string", "enum": ["reported", "inferred"] },
+          "basis": { "type": "string", "enum": ["measured", "author_interpretation", "cited_prior_work", "reader_inference"] },
+          "source_id": { "type": ["string", "integer"] },
+          "location": { "type": "array", "items": { "type": "string" } },
+          "evidence": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/evidenceItem" }
+          }
+        }
+      }
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["unanswered", "not_reported", "conflict", "material"] },
+          "question_id": { "type": "string" },
+          "part": { "type": ["string", "null"] },
+          "item": { "type": "string" },
+          "reason": { "type": "string" },
+          "searched": { "type": "string" },
+          "search_hits": { "type": ["array", "string"] },
+          "a": { "$ref": "#/$defs/evidenceItem" },
+          "b": { "$ref": "#/$defs/evidenceItem" },
+          "resolution": { "type": "string" }
+        }
+      }
+    },
     "verification": {
       "type": "object",
       "required": ["evidence_items", "verbatim", "unverified", "numbers_checked", "numbers_untraced", "open_problems"],
@@ -107,7 +204,18 @@
         "advisories": { "type": "integer", "minimum": 0 }
       }
     },
-    "provenance": { "type": "object" },
+    "provenance": {
+      "type": "object",
+      "required": ["skill", "material_files", "material_hashes", "note"],
+      "properties": {
+        "skill": { "type": "string" },
+        "material_files": { "type": "array", "items": { "type": "string" } },
+        "material_hashes": { "type": "object" },
+        "source_title": { "type": ["string", "null"] },
+        "doi": { "type": ["string", "null"] },
+        "note": { "type": "string" }
+      }
+    },
     "artifacts": { "type": "array", "items": { "type": "string" } }
   }
 }

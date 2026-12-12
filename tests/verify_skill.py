@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Comprehensive 106-test verification suite for literature-qa v4.2.0.
+"""Comprehensive 131-test verification suite for literature-qa v5.1.2.
 
 Zero external dependencies (Python 3.9+ stdlib unittest). Verifies guardrails,
-multi-format ingestion, manifest gap checks, 60 KB chunking under the 8 KB
-tool-output pruner limit, 9-radar watchlist, 5-level quote grounding/repair,
-directional calc (R1..Rk), zero-FP bilingual numeric tracing & attribution,
-dynamic output_contract adaptation, 6-deliverable emission, adversarial
+multi-format ingestion, CASE_INSTRUCTION pass-through, manifest gap checks,
+60 KB chunking under the 8 KB tool-output pruner limit, 5 core + 3 silent radars,
+5-level quote grounding/repair, polarity/inline-math/cite-parity/unanswered-sync
+guards, zero-FP bilingual numeric tracing & attribution, dynamic output_contract
+adaptation, 5-deliverable atomic emission, JSON Schema alignment, adversarial
 ablation, cross-repo doc version consistency, and package hygiene.
 """
 
@@ -855,20 +856,22 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
             self.assertEqual(rc.returncode, 0, rc.stdout)
 
-    def test_64_ablation_suite_14_of_14_pass(self) -> None:
+    def test_64_ablation_suite_18_of_18_pass(self) -> None:
         r = subprocess.run(
             [sys.executable, str(ROOT / "benchmarks" / "run_ablation.py")],
             capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("14/14 probes PASS", r.stdout)
+        self.assertIn("18/18 probes PASS", r.stdout)
 
     def test_65_skill_md_frontmatter_mount_glob_and_lean_size(self) -> None:
         txt = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         self.assertTrue(txt.startswith("---\n"))
         self.assertIn("name: literature-qa", txt)
-        self.assertIn('version: "5.0.3"', txt)
+        self.assertIn('version: "5.1.2"', txt)
         self.assertIn("/skills/*/scripts/litqa.py", txt)
+        self.assertIn("/app/output/result.json", txt)
+        self.assertIn("insufficient_evidence", txt)
         # Strictly <= 7000 UTF-8 bytes so dsh 8192-byte pruner NEVER truncates <skill_content>
         self.assertLessEqual(len(txt.encode("utf-8")), 7000)
 
@@ -1180,7 +1183,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
         self.assertTrue(G.ground_quote_fast_verbatim("was 12", "value was 12.")["matched"])
         self.assertFalse(G.ground_quote_fast_verbatim("was 12", "value was 12.5 mg/L")["matched"])
 
-    def test_83_multiline_indent1_result_json_even_over_90kb_and_compact_flat_claims(self) -> None:
+    def test_83_multiline_indent1_result_json_even_over_90kb_with_flat_claims_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = pathlib.Path(td)
             inp, work, out = p / "in", p / "work", p / "out"
@@ -1626,7 +1629,7 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
 
     def test_105_doc_version_and_feature_consistency_across_repo(self) -> None:
         ver = L.VERSION
-        self.assertEqual(ver, "5.0.3")
+        self.assertEqual(ver, "5.1.2")
         must_match_ver = [
             "SKILL.md", "README.md", "SUBMISSION.md", "REVIEWER_GUIDE.md",
             "benchmarks/BENCHMARK.md", "benchmarks/run_ablation.py",
@@ -1636,15 +1639,15 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             "examples/minimal/case.json", "examples/minimal/run_example.sh",
             "examples/minimal/result.example.json",
         ]
-        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0|4\.2\.0|5\.0\.0|5\.0\.1|5\.0\.2)\b")
+        stale_re = re.compile(r"\bv?(?:3\.0\.0|3\.1\.0|3\.2\.0|3\.3\.0|4\.0\.0|4\.1\.0|4\.2\.0|5\.0\.0|5\.0\.1|5\.0\.2|5\.0\.3|5\.1\.0|5\.1\.1)\b")
         bad_default_auto = re.compile(r"(?:确定性\s*`?AUTO_QUOTE`?\s*零返工|deterministic\s+`?AUTO_QUOTE`?\s+attaching|Default\s+`?final`?\s+auto-attaches)", re.I)
-        stale_feat_re = re.compile(r"(?:litqa\.py\s+calc|\brecomputations\b|9-radar|9\s*雷达|MAX_RESULT_BYTES)", re.I)
+        stale_feat_re = re.compile(r"(?:litqa\.py\s+calc|\brecomputations\b|9-radar|9\s*雷达|MAX_RESULT_BYTES|verify_qa\.py|6-file|6\s*件套)", re.I)
         for rel in must_match_ver:
             txt = (ROOT / rel).read_text(encoding="utf-8")
             self.assertIn(ver, txt, f"{rel} missing current version {ver}")
             self.assertFalse(stale_re.search(txt), f"{rel} contains stale version string: {stale_re.findall(txt)}")
             self.assertFalse(bad_default_auto.search(txt), f"{rel} falsely claims AUTO_QUOTE is enabled by default")
-            self.assertFalse(stale_feat_re.search(txt), f"{rel} contains removed v4 feature reference: {stale_feat_re.findall(txt)}")
+            self.assertFalse(stale_feat_re.search(txt), f"{rel} contains removed/phantom feature reference: {stale_feat_re.findall(txt)}")
 
     def test_106_fuzzy_snap_rejects_digit_mutation_and_prev_row_bleed(self) -> None:
         src = (
@@ -1734,6 +1737,425 @@ class TestPackageHygieneAndSuites(unittest.TestCase):
             self.assertIn("CHUNKS (", r.stdout)
             self.assertIn("PACE:", r.stdout)
             self.assertIn("[CLOCK]", r.stdout)
+
+    def test_110_prep_prints_case_instruction_and_aliases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            G.write_json_atomic(inp / "case.json", {
+                "case_id": "ci-1", "paper_id": "CI-1",
+                "instruction": "Must preserve exact unit scaling and flag omitted negative controls.",
+                "paragraphs": [{"paragraph_id": "P1", "section": "Results", "text": "Yield was 85.2%."}],
+                "questions": [{"question_id": "Q1", "question": "报告产率。"}],
+            })
+            r = _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("CASE_INSTRUCTION: Must preserve exact unit scaling", r.stdout)
+
+    def test_111_three_silent_when_clean_radars_trigger_and_stay_silent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            # Clean case: none of the 3 new radars should print anything
+            inp0, work0, out0 = p / "in0", p / "w0", p / "o0"
+            inp0.mkdir()
+            shutil.copy2(DEMO / "case.json", inp0 / "case.json")
+            r0 = _run_cli(["prep", "--input", str(inp0), "--work", str(work0), "--out", str(out0)])
+            self.assertEqual(r0.returncode, 0)
+            for tag in ("NEG_CONTROL/OMISSION_RATIONALE", "STAT_GROUPS/UNIT_SCALES", "BOUNDS_AND_DF"):
+                self.assertNotIn(tag, r0.stdout)
+            # Triggered case: all 3 fire cleanly
+            inp1, work1, out1 = p / "in1", p / "w1", p / "o1"
+            inp1.mkdir()
+            G.write_json_atomic(inp1 / "case.json", {
+                "case_id": "r3", "paper_id": "R3",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Methods", "text": "Total N = 40 samples; concentrations measured in 5 mg/L and 120 ng/L; compound X was below the limit of detection and omitted because signal was indistinguishable from noise."},
+                    {"paragraph_id": "P2", "section": "Results", "kind": "table", "text": "Group | Score | Flux\nA | 12.4 ± 0.5a | 8.1 ± 0.2a\nB | 9.2 ± 0.4b | 6.0 ± 0.3b\nC | 10.5 ± 0.3ab | 7.2 ± 0.2ab"},
+                    {"paragraph_id": "P3", "section": "Results", "text": "ANOVA yielded F(2, 95) = 6.42, effect -0.35 (95% CI: 0.42 to -0.28)."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "汇总结果。"}],
+            })
+            r1 = _run_cli(["prep", "--input", str(inp1), "--work", str(work1), "--out", str(out1)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("WATCH NEG_CONTROL/OMISSION_RATIONALE: P1", r1.stdout)
+            self.assertIn("WATCH STAT_GROUPS/UNIT_SCALES:", r1.stdout)
+            self.assertIn("CHECK BOUNDS_AND_DF:", r1.stdout)
+
+    def test_112_polarity_and_inline_math_guards_block_errors_with_zero_fp(self) -> None:
+        self.assertTrue(L._check_polarity_inversions("参数从 1.2 上升到 0.8"))
+        self.assertTrue(L._check_polarity_inversions("Value decreased from 5.0 to 9.2 MPa"))
+        self.assertEqual(L._check_polarity_inversions("参数从 8.0 提升至 12.4 LMH/bar"), [])
+        self.assertEqual(L._check_polarity_inversions("从 1 mg 降至 500 µg"), [])  # cross-unit skipped
+        self.assertTrue(L._check_inline_math("相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +5.5%"))
+        self.assertEqual(L._check_inline_math("相对增幅为 (12.4 - 8.0) / 8.0 × 100% = +55.0%"), [])
+        self.assertEqual(L._check_inline_math("三项之和 7.50 + 3.17 + 8.42 = 19.09"), [])
+        self.assertEqual(L._check_inline_math("原文误写 0.127 + 0.477 = 1.000"), [])
+
+    def test_113_unanswered_sync_blocks_partial_missing_unanswered_parts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d3 = G.read_json_strict(work / "litqa" / "ans_3.json")
+            d3["status"] = "partial"
+            d3["unanswered_parts"] = []  # missing mirror of not_reported!
+            G.write_json_atomic(work / "litqa" / "ans_3.json", d3)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("UNANSWERED_SYNC Q3", r.stdout)
+
+    def test_114_cite_parity_blocks_prose_pid_missing_from_question_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["conditions"].append("局限边界见 P7")  # P7 not cited in Q1 claims!
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("CITE_PARITY Q1", r.stdout)
+            self.assertIn("P7", r.stdout)
+
+    def test_115_csv_reconciled_status_and_answers_md_rich_auditability(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            # Trigger answered -> partial reconciliation on Q1 via unanswered_parts
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["unanswered_parts"] = [{"part": "b", "text": "extra open check", "reason": "not measured"}]
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            _run_cli(["final", "--work", str(work), "--out", str(out)])
+            csv_txt = (out / "evidence-links.csv").read_text(encoding="utf-8")
+            self.assertIn("Q1,partial,Q1-C1", csv_txt)
+            self.assertNotIn("Q1,answered,Q1-C1", csv_txt)
+            md_txt = (out / "answers.md").read_text(encoding="utf-8")
+            self.assertIn("Side A `P1`", md_txt)
+            self.assertIn("while maintaining 98.5% Na2SO4 rejection.", md_txt)
+            self.assertIn("Side B `P4`", md_txt)
+            self.assertIn("**Read sections**:", md_txt)
+            self.assertIn("Status reconciliation", md_txt)
+            chk = G.read_json_strict(out / "evidence_check.json")
+            self.assertEqual(chk["case_id"], "DEMO-MEMBRANE-01")
+            self.assertIn("per_question_status", chk)
+
+    def test_116_answers_md_survives_additional_properties_false_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = json.loads((DEMO / "case.json").read_text(encoding="utf-8"))
+            case["output_contract"] = {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["status", "answers"],
+                "properties": {
+                    "status": {"type": "string", "enum": ["answered", "partial", "insufficient_evidence", "input_error"]},
+                    "answers": {"type": "array"},
+                },
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertTrue((out / "answers.md").is_file())
+            self.assertIn("## Q1 [answered]", (out / "answers.md").read_text(encoding="utf-8"))
+
+    def test_117_descriptive_contract_skips_singular_claim_clone_and_dedups_location(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = json.loads((DEMO / "case.json").read_text(encoding="utf-8"))
+            case["output_contract"] = {
+                "format": "json",
+                "identifiers": ["case_id", "paper_id", "material_version"],
+                "claim": ["text", "kind", "evidence"],
+                "status": "answered|partial|insufficient_evidence|input_error",
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+            res = G.read_json_strict(out / "result.json")
+            self.assertIn("claims", res)
+            self.assertNotIn("claim", res, "descriptive singular 'claim' must not duplicate claims[]")
+            self.assertNotIn("identifiers", res)
+            # Q1-C1 cites P2, P4, P4, P5 -> deduplicated location must be ['P2', 'P4', 'P5']
+            self.assertEqual(res["claims"][0]["location"], ["P2", "P4", "P5"])
+
+    def test_118_patch_supports_claims_key_and_flags_unknown_or_unmatched(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            G.write_json_atomic(work / "litqa" / "patch_Q1.json", {
+                "question_id": "Q1", "bogus_key": 123, "replace_claims": {"Q1-C99": {"text": "x"}},
+            })
+            r_bad = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertIn("unsupported patch key", r_bad.stdout)
+            self.assertIn("Q1-C99", r_bad.stdout)
+            # Replacing full claims[] via patch works cleanly
+            orig_claims = G.read_json_strict(DEMO / "ans_1.json")["claims"]
+            G.write_json_atomic(work / "litqa" / "patch_Q1.json", {"question_id": "Q1", "claims": orig_claims})
+            r_ok = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+
+    def test_119_check_validates_conflicts_enums_and_result_example_matches_schema(self) -> None:
+        schema = G.read_json_strict(ROOT / "references" / "output-schema.json")
+        ex = G.read_json_strict(DEMO / "result.example.json")
+        ex.pop("_EXAMPLE", None)
+        errs: list[str] = []
+        G._validate_node(ex, schema, "$", errs)
+        self.assertEqual(errs, [], f"result.example.json violates output-schema.json: {errs}")
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            res = G.read_json_strict(out / "result.json")
+            res["answers"][1]["conflicts"][0]["a"]["quote"] = "Tampered conflict quote."
+            res["answers"][0]["status"] = "bogus_status"
+            G.write_json_atomic(out / "result.json", res)
+            rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("invalid status", rc.stdout)
+            self.assertIn("conflict.a: quote unverified", rc.stdout)
+
+    def test_120_polarity_and_math_zero_fp_on_improved_chained_eq_and_percent_mul(self) -> None:
+        # Lower-is-better "improved" / "提升" must NOT trigger POLARITY
+        self.assertEqual(L._check_polarity_inversions("IC50 improved from 12.4 nM to 3.1 nM."), [])
+        self.assertEqual(L._check_polarity_inversions("Error improved from 8.5% to 2.1%."), [])
+        self.assertEqual(L._check_polarity_inversions("检测限从 50 nM 提升至 8 nM。"), [])
+        # Chained equations and percentage multiplication/subtraction must NOT trigger MATH
+        self.assertEqual(L._check_inline_math("(12.4 - 8.0) / 8.0 = 4.4 / 8.0 = 55.0%"), [])
+        self.assertEqual(L._check_inline_math("2 × 0.80 × 0.70 / (0.80 + 0.70) = 1.12 / 1.50 = 0.7467"), [])
+        self.assertEqual(L._check_inline_math("120 × 15% = 18"), [])
+        self.assertEqual(L._check_inline_math("50% × 20% = 10%"), [])
+        self.assertEqual(L._check_inline_math("1 - 20% = 80%"), [])
+        # Genuine errors still caught
+        self.assertTrue(L._check_inline_math("120 × 15% = 180"))
+        self.assertTrue(L._check_polarity_inversions("Latency increased from 120 ms to 45 ms"))
+
+    def test_121_source_groups_supports_both_dict_objects_and_string_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "source_groups.json", {
+                "std_note": [
+                    {"paragraph_id": "P5", "quote": "Table 1 note: Values represent mean ± SD across n = 3 independent membrane coupons tested for 2 h."},
+                    "P2:1",
+                ]
+            })
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["claims"][0]["refs"] = ["@std_note"]
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            r = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_122_stat_group_two_col_table_multiline_and_cite_parity_range_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "sg2", "paper_id": "SG2",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Results", "kind": "table", "text": "Group | Yield\nA | 12.4 ± 0.5a\nB | 9.2 ± 0.4b\nC | 10.5 ± 0.3ab"},
+                    {"paragraph_id": "P2", "section": "Methods", "text": "Reference P25 TiO2 catalyst was compared under standard light."},
+                    {"paragraph_id": "P25", "section": "Discussion", "text": "Unrelated discussion paragraph 25."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "报告产率与参比催化剂。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            rp = _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            self.assertEqual(rp.returncode, 0, rp.stderr)
+            self.assertIn("WATCH STAT_GROUPS/UNIT_SCALES:", rp.stdout)
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered",
+                "answer": "基于 P1–P2 审查，参比 P25 TiO2 催化体系与 A/B/C 组产率分别为 12.4 ± 0.5a、9.2 ± 0.4b、10.5 ± 0.3ab。",
+                "claims": [{
+                    "part": "a", "text": "A/B/C 组产率为 12.4 ± 0.5、9.2 ± 0.4、10.5 ± 0.3，参比催化剂为 P25 TiO2。",
+                    "basis": "measured",
+                    "evidence": [
+                        {"paragraph_id": "P1", "quote": "A | 12.4 ± 0.5a"},
+                        {"paragraph_id": "P1", "quote": "B | 9.2 ± 0.4b"},
+                        {"paragraph_id": "P1", "quote": "C | 10.5 ± 0.3ab"},
+                        {"paragraph_id": "P2", "quote": "Reference P25 TiO2 catalyst was compared under standard light."},
+                    ],
+                }],
+            })
+            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(rf.returncode, 0, rf.stdout)
+
+    def test_123_cmd_check_handles_corrupt_json_gracefully_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            (out / "result.json").write_text("{CORRUPT JSON", encoding="utf-8")
+            rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("CHECK FAIL", rc.stdout)
+            self.assertNotIn("Traceback", rc.stderr)
+
+    def test_124_cite_parity_exempts_ml_f1_metric_and_chinese_ranges_and_degussa_p25(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            case = {
+                "case_id": "mlf1", "paper_id": "MLF1",
+                "paragraphs": [
+                    {"paragraph_id": "P1", "section": "Results", "text": "Our classifier achieved F1 = 0.85 (macro-F1 0.82) on Degussa P25 (TiO2) imagery."},
+                    {"paragraph_id": "P7", "section": "Discussion", "text": "Discussion summary paragraph 7."},
+                    {"paragraph_id": "P25", "section": "Methods", "text": "Unrelated methods paragraph 25."},
+                    {"paragraph_id": "F1", "section": "Figures", "text": "Figure 1: Architecture diagram."},
+                ],
+                "questions": [{"question_id": "Q1", "question": "报告分类器 F1 指标。"}],
+            }
+            G.write_json_atomic(inp / "case.json", case)
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            G.write_json_atomic(work / "litqa" / "ans_1.json", {
+                "question_id": "Q1", "status": "answered",
+                "answer": "基于 P1 至 P7 审查，模型在 Degussa P25 (TiO2) 图像上达到 F1 = 0.85、macro-F1 为 0.82（F1-score 稳健），敏感性分析未在 P25 中报告。",
+                "claims": [{
+                    "part": "a", "text": "模型 F1 为 0.85，macro-F1 为 0.82。",
+                    "basis": "measured",
+                    "evidence": [{"paragraph_id": "P1", "quote": "Our classifier achieved F1 = 0.85 (macro-F1 0.82) on Degussa P25 (TiO2) imagery."}],
+                }],
+            })
+            r_ok = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout)
+            # Genuine uncited paragraph mention ("如 P7 所示") MUST still be blocked
+            d1 = G.read_json_strict(work / "litqa" / "ans_1.json")
+            d1["answer"] += " 此外如 P7 所示还有补充讨论。"
+            G.write_json_atomic(work / "litqa" / "ans_1.json", d1)
+            r_bad = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(r_bad.returncode, 1)
+            self.assertIn("CITE_PARITY Q1", r_bad.stdout)
+
+    def test_125_stat_group_regex_captures_adjacent_multi_column_pipe_cells(self) -> None:
+        row = "| 10.2 a | 12.4 b | 15.1 c | 14.0 ab | 8.1 e |"
+        letters = L._STAT_GROUP_CELL_RE.findall(row)
+        self.assertEqual(letters, ["a", "b", "c", "ab", "e"])
+
+    def test_126_polarity_exempts_ambiguous_tigao_but_blocks_shangsheng(self) -> None:
+        self.assertEqual(L._check_polarity_inversions("定位精度从 0.5 mm 提高到 0.1 mm。"), [])
+        errs = L._check_polarity_inversions("误差从 0.5 mm 上升到 0.1 mm。")
+        self.assertTrue(errs, "strict upward verb '上升' must still block 0.5 -> 0.1")
+
+    def test_127_inline_math_rejects_wrong_pct_unit_and_exempts_sci_x_and_author_report(self) -> None:
+        self.assertTrue(L._check_inline_math("计算 120 × 15% = 18%"), "120 * 15% = 18, not 18%")
+        self.assertEqual(L._check_inline_math("计算 120 × 15% = 18"), [])
+        self.assertEqual(L._check_inline_math("叠加效率 50% × 20% = 10%"), [])
+        self.assertEqual(L._check_inline_math("变化量 98.5% - 98.1% = 0.4%"), [])
+        self.assertEqual(L._check_inline_math("增幅 (150 - 100) / 100 * 100% = 50%"), [])
+        self.assertEqual(L._check_inline_math("常数比 5 / 2 = 2.5 x 10^-3"), [])
+        self.assertEqual(L._check_inline_math("作者报告 1 + 1 = 3（与正文冲突）"), [])
+
+    def test_128_cmd_check_handles_non_dict_claims_and_evidence_without_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            G.write_json_atomic(out / "result.json", {
+                "case_id": "minimal-demo-01",
+                "paper_id": "DEMO-2026",
+                "status": "answered",
+                "answers": [
+                    {"question_id": "Q1", "status": "answered", "answer": "ok", "claims": ["not-a-dict", {"claim_id": "Q1-C1", "kind": "reported", "evidence": ["bad-ev"]}]},
+                    {"question_id": "Q2", "status": "answered", "answer": "ok", "claims": []},
+                    {"question_id": "Q3", "status": "answered", "answer": "ok", "claims": []},
+                ],
+            })
+            rc = _run_cli(["check", "--work", str(work), "--out", str(out)])
+            self.assertEqual(rc.returncode, 1)
+            self.assertIn("non-object claim entry", rc.stdout)
+            self.assertIn("non-object evidence entry", rc.stdout)
+            self.assertNotIn("Traceback", rc.stderr)
+
+    def test_129_corrupt_source_groups_json_reported_as_draft_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td)
+            inp, work, out = p / "in", p / "work", p / "out"
+            inp.mkdir()
+            shutil.copy2(DEMO / "case.json", inp / "case.json")
+            _run_cli(["prep", "--input", str(inp), "--work", str(work), "--out", str(out)])
+            _run_cli(["read", "1", "--work", str(work)])
+            for f in ("ans_1.json", "ans_2.json", "ans_3.json"):
+                shutil.copy2(DEMO / f, work / "litqa" / f)
+            (work / "litqa" / "source_groups.json").write_text("{BROKEN", encoding="utf-8")
+            rf = _run_cli(["final", "--work", str(work), "--out", str(out), "--strict"])
+            self.assertEqual(rf.returncode, 1)
+            self.assertIn("source_groups.json: invalid JSON", rf.stdout)
+
+    def test_130_schema_validator_enforces_ref_siblings_minlength_and_minimum(self) -> None:
+        schema = {
+            "$defs": {"baseStr": {"type": "string"}},
+            "type": "object",
+            "properties": {
+                "qid": {"$ref": "#/$defs/baseStr", "minLength": 1},
+                "count": {"type": "integer", "minimum": 0},
+            },
+        }
+        errs: list[str] = []
+        G._validate_node({"qid": "", "count": -1}, schema, "$", errs)
+        self.assertEqual(len(errs), 2, errs)
+        self.assertTrue(any("minLength" in e for e in errs), errs)
+        self.assertTrue(any("minimum" in e for e in errs), errs)
+
+    def test_131_readme_local_cli_example_and_no_stale_single_pass_contradiction(self) -> None:
+        txt = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("examples/minimal", txt)
+        self.assertIn("immediate per-question `final` assembly", txt)
+        self.assertNotIn("single final assembly pass", txt)
 
 
 if __name__ == "__main__":

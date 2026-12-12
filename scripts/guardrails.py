@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-dependency Harbor runtime guardrails for literature-qa v5.0.3.
+"""Zero-dependency Harbor runtime guardrails for literature-qa v5.1.2.
 
 Provides:
   - Strict JSON I/O (rejects duplicate keys, NaN, Infinity) & atomic UTF-8 LF writers
@@ -39,6 +39,15 @@ from typing import Any
 CONTRACT_META_KEYS = {
     "format", "output_file", "notes", "instructions", "description", "comment",
     "examples", "title", "$schema", "$id", "schema_version", "version",
+    "identifiers", "top_level", "required", "claim_fields", "evidence_fields",
+    "answer_fields", "conflict_fields", "status_values",
+}
+_DESCRIPTIVE_SINGULAR_ALIASES = {
+    "claim": "claims",
+    "answer": "answers",
+    "evidence_item": "claims",
+    "answer_item": "answers",
+    "conflict_item": "uncertainties",
 }
 SCHEMA_WRAPPERS = ("output_contract", "result_schema", "json_schema", "output_schema", "schema")
 
@@ -382,6 +391,9 @@ def adapt_result_to_contract(payload: dict[str, Any], case_obj: dict[str, Any] |
             if k in CONTRACT_META_KEYS or k in out:
                 continue
             kl = k.lower()
+            plural_parent = _DESCRIPTIVE_SINGULAR_ALIASES.get(kl)
+            if plural_parent and plural_parent in out:
+                continue
             if "uncert" in kl or "gap" in kl or "limit" in kl:
                 out[k] = out.get("uncertainties", [])
             elif "claim" in kl or "evidence" in kl:
@@ -421,9 +433,25 @@ def _check_json_type(val: Any, expected: str | list[str]) -> bool:
     return False
 
 
-def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str]) -> None:
+def _validate_node(
+    val: Any,
+    schema: dict[str, Any],
+    path: str,
+    errors: list[str],
+    root_schema: dict[str, Any] | None = None,
+) -> None:
     if not isinstance(schema, dict):
         return
+    root_s = root_schema if isinstance(root_schema, dict) else schema
+    if isinstance(schema.get("$ref"), str) and schema["$ref"].startswith("#/$defs/"):
+        def_name = schema["$ref"].split("#/$defs/", 1)[1]
+        target = (root_s.get("$defs") or {}).get(def_name)
+        if isinstance(target, dict):
+            merged = dict(target)
+            for k, v in schema.items():
+                if k != "$ref":
+                    merged[k] = v
+            schema = merged
     if val is None and schema.get("nullable") is True:
         return
     if "type" in schema and not _check_json_type(val, schema["type"]):
@@ -433,6 +461,12 @@ def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str
         errors.append(f"{path}: value {val!r} != const {schema['const']!r}")
     if "enum" in schema and not any(json_equal(val, opt) for opt in schema["enum"]):
         errors.append(f"{path}: value {val!r} not in enum {schema['enum']!r}")
+    if isinstance(val, str) and isinstance(schema.get("minLength"), int) and len(val) < schema["minLength"]:
+        errors.append(f"{path}: string length {len(val)} < minLength {schema['minLength']}")
+    if type(val) in (int, float) and isinstance(schema.get("minimum"), (int, float)) and val < schema["minimum"]:
+        errors.append(f"{path}: value {val!r} < minimum {schema['minimum']!r}")
+    if isinstance(val, list) and isinstance(schema.get("minItems"), int) and len(val) < schema["minItems"]:
+        errors.append(f"{path}: array length {len(val)} < minItems {schema['minItems']}")
     if isinstance(val, dict):
         props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
         for req in schema.get("required", []):
@@ -444,10 +478,10 @@ def _validate_node(val: Any, schema: dict[str, Any], path: str, errors: list[str
                 errors.append(f"{path}: additionalProperties=false forbids keys {extras}")
         for k, sub in props.items():
             if k in val and isinstance(sub, dict):
-                _validate_node(val[k], sub, f"{path}.{k}", errors)
+                _validate_node(val[k], sub, f"{path}.{k}", errors, root_s)
     if isinstance(val, list) and isinstance(schema.get("items"), dict):
         for i, elem in enumerate(val):
-            _validate_node(elem, schema["items"], f"{path}[{i}]", errors)
+            _validate_node(elem, schema["items"], f"{path}[{i}]", errors, root_s)
 
 
 def validate_contract_file(
@@ -480,8 +514,12 @@ def validate_contract_file(
                 _validate_node(res, contract, "$", errors)
             else:
                 for k in contract:
-                    if k not in CONTRACT_META_KEYS and k not in res:
-                        errors.append(f"missing contract field {k!r}")
+                    if k in CONTRACT_META_KEYS or k in res:
+                        continue
+                    plural_parent = _DESCRIPTIVE_SINGULAR_ALIASES.get(k.lower())
+                    if plural_parent and plural_parent in res:
+                        continue
+                    errors.append(f"missing contract field {k!r}")
                 allowed = parse_status_enum(contract)
                 if allowed and "status" in res and res["status"] not in allowed:
                     errors.append(f"status {res['status']!r} not in contract enum {allowed!r}")

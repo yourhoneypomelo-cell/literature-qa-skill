@@ -1,65 +1,120 @@
-# `literature-qa` v5.0.3 — Evidence-Anchored Scientific Literature QA Skill
+# `literature-qa` v5.1.2 — Evidence-Anchored Scientific Literature QA Skill
 
-A lean, zero-dependency, offline-safe Agent Skill (`Python 3.9+` stdlib only) for answering multi-part scientific questions over paragraph-numbered research papers with machine-verified verbatim quotes, 5 high-SNR conflict/table/errata/limitation radars, line-safe & structural-ref-aware fuzzy snapping, strict quote-level numeric grounding with verbatim hints, 4-tier epistemic stratification, adaptive compact/long pacing, and clean multi-line JSON delivery.
+A lean, zero-dependency, offline-safe Agent Skill (`Python 3.9+` stdlib only) for answering multi-part scientific questions over paragraph-numbered research papers with machine-verified verbatim quotes, 5 core + 3 silent-when-clean conflict/table/errata/statistical radars, deterministic polarity/inline-math/cite-parity/unanswered-sync guards, 4-tier epistemic stratification, adaptive compact/long pacing, and clean multi-line JSON + Markdown delivery.
 
-- **Version**: `5.0.3`
-- **Target users**: Researchers, literature-review workflows, and autonomous coding/reading agents operating under strict token/step/time budgets (`64 req / 900 s / 16,384 tok / 8,192-byte tool-output pruning`).
+- **Version**: `5.1.2`
+- **License**: `MIT`
 - **Public repository**: `https://github.com/yourhoneypomelo-cell/literature-qa-skill`
 
-## 1. Key Capabilities & Mechanism
+## 1. Target Users & Application Scenarios
 
-| Pain Point in Plain LLM QA | `literature-qa v5.0.3` Mechanism |
+- **Target users**: Domain researchers (materials, chemistry, biomedicine, ML, environmental science), systematic-review curators, peer-reviewers checking manuscript claims, and autonomous coding/reading agents running under strict step/token/time budgets (`64 req / 900 s / 16,384 tok/reply / 8,192 B tool-output pruning`).
+- **Primary scenarios**:
+  1. Multi-part scientific paper QA with mandatory verbatim provenance (`[paragraph_id]` + exact quote).
+  2. Quantitative data extraction across dense tables, footnotes, errata, and statistical grouping superscripts (`a/b/ab`).
+  3. Cross-section conflict auditing (Abstract vs Table/Methods/Discussion) and verifiable absence checks ("was X tested/reported?").
+  4. Offline reproducible auditing of structured JSON + Markdown + CSV evidence matrices without external APIs or pip installs.
+
+## 2. Key Capabilities & Mechanism
+
+| Pain Point in Plain LLM QA | `literature-qa v5.1.2` Mechanism |
 |---|---|
-| `SKILL.md` or long papers truncated by 8,192-byte pruners | `SKILL.md` strictly `<= 7.0 KB` UTF-8 (zero Step-1 pruning); `prep` prints `< 6.5 KB` digest with inline `TASK_MD`, `CHUNKS (N)` & adaptive `PACE`; `read 1..N` streams `<= 7.2 KB` UTF-8 chunks (one per call) with 420s pace gating and tamper-proof `read_log.json` coverage |
-| Wasted turns on compact papers or 16k overflow on long papers | Adaptive `PACE`: compact papers (`<= 4` chunks) finish in `12–16` req (1 question/call + `final`, never punting conditions); long papers (`> 4` chunks) finish in `16–24` req via heredoc + `final`, with named per-question `patch_<qid>.json` overrides and monotonic best-checkpoint protection |
-| Subtle table, footnote, errata & missing-equation traps | 5 high-SNR `prep` radars (`scan.json`): `TABLE_NOTE_LINKS`, `ERRATA`, `LIMITATIONS`, `ORPHAN_NUMBERS`, `TABLE_SANITY` (F1 harmonic-mean check), plus `LOST_EQUATION` (`material_limit`) warning; inline `python3 -c` arithmetic inside sweep calls avoids mental math without extra turns |
-| Shifted quotes, superscripts, table-row bleed & unquoted numbers | Lossless L1/L2 grounding (`cm^2`→`cm²`, `10^-3`→`10⁻³`), ordered `"frag1 ... frag2"` expanded to contiguous `L1_elided_part` spans, line-isolated `>= 0.86` fuzzy snapping (structural-ref-aware for `[12]`/`Eq. (2)` while blocking adjacent table-row bleed), double numeric boundary guard (`50 uL` rejected inside `150 uL`), and strict default `QUOTE` blocking with 1-line verbatim hints (plus opt-in `--auto-quote`) |
-| Unverified absences, wrong attribution, or unreadable minified JSON | Re-executes `not_reported[].searched` regex (`ABSENCE_HIT` / `ABSENCE_UNSEARCHED`), checks third-party prose attribution (`ATTRIBUTION` w/ table/baseline zero-FP filter), hard-blocks `TODO/TBD` (`PLACEHOLDER`), preserves full verbatim `evidence[]` in both `answers[].claims[]` and top-level `claims[]`, and always emits clean multi-line `indent=1` `result.json` with `sha256_16` source provenance |
+| `SKILL.md` or long papers truncated by 8,192-byte pruners | `SKILL.md` strictly `<= 7.0 KB` UTF-8 (zero Step-1 pruning); `prep` prints `<= 7.4 KB` UTF-8 digest with `CASE_INSTRUCTION`, `TASK_MD`, radars, `CHUNKS (N)` & adaptive `PACE` (middle-trimming `SECTION MAP` first so radars/chunks are never cut); `read 1..N` streams `<= 7.2 KB` chunks with 420s pace gating and tamper-proof `read_log.json` |
+| Wasted turns on compact papers or 16k overflow on long papers | Adaptive `PACE`: compact (`<= 4` chunks, target 12–16 req) and long (`> 4` chunks, target 16–24 req) write **1 question/turn + immediate `final`** (never parallel `ans_1+ans_2`), catching errors per question with `patch_<qid>.json` overrides and monotonic best-checkpoint protection |
+| Subtle table, footnote, errata, negative-control & statistical traps | 5 core + 3 silent-when-clean `prep` radars (`scan.json`): `TABLE_NOTE_LINKS`, `ERRATA`, `LIMITATIONS`, `ORPHAN_NUMBERS`, `TABLE_SANITY` (F1 harmonic-mean), `NEG_CONTROL/OMISSION_RATIONALE`, `STAT_GROUPS/UNIT_SCALES`, `BOUNDS_AND_DF` (reversed CI / `F(df1,df2)` vs `N`), plus `LOST_EQUATION` warning |
+| Shifted quotes, table-row bleed, polarity flips & silent schema drift | Lossless L1/L2 grounding (`cm^2`→`cm²`, `10^-3`→`10⁻³`), `"a ... b"` expansion to contiguous `L1_elided_part`, line-isolated structural-ref-aware `>= 0.86` fuzzy snap, double numeric boundary guard (`50 uL` rejected in `150 uL`), plus blocking `QUOTE` (with verbatim hint; opt-in `--auto-quote`), `POLARITY`, `MATH` (inline arithmetic), `CITE_PARITY`, `UNANSWERED_SYNC`, `NOEVIDENCE`, and `PLACEHOLDER` guards |
+| Unverified absences, wrong attribution, or bloated/unreadable JSON | Re-executes `not_reported[].searched` (`ABSENCE_HIT` / `REGEX_NOISE` / `ABSENCE_UNSEARCHED`), checks attribution (`ATTRIBUTION` w/ table/baseline zero-FP filter), avoids descriptive-contract duplicate aliasing (`top.claim`), deduplicates `location[]`, and emits clean multi-line `indent=1` `result.json` + auditable `answers.md` & reconciled `evidence-links.csv` |
 
-## 2. Quick Start & Minimal Reproducible Demo
+## 3. Quick Start & Standalone / Sandbox Invocation
 
 No external packages are required (`Python 3.9+` standard library; optional `pymupdf` or `pdftotext` only if an external companion `.pdf` is provided).
 
 ```bash
-# Run the offline synthetic minimal example end-to-end
+# 1. Run the offline synthetic minimal example end-to-end (pass optional output dir to keep artifacts)
 bash examples/minimal/run_example.sh
 
-# Run the 109-case unit & end-to-end regression suite
+# 2. Run the 131-case unit, schema & end-to-end regression suite
 python3 tests/verify_skill.py
 
-# Run the 14-probe deterministic adversarial ablation suite
+# 3. Run the 18-probe deterministic adversarial ablation suite
 python3 benchmarks/run_ablation.py
 ```
 
 ### Live Sandbox Invocation (Harbor / CLI)
 
+Mount-agnostic glob `/skills/*/scripts/litqa.py` works under `/skills/literature-qa`, `/skills/weekly-skill`, or any custom mount:
+
 ```bash
-# 1. Index input, validate manifest, run 5 high-SNR radars (scan.json), write early skeleton
+# Step 1: Index input, print CASE_INSTRUCTION / TASK_MD / radars / CHUNKS / PACE, write early skeleton
 python3 /skills/*/scripts/litqa.py prep
 
-# 2. Read non-reference chunks sequentially (<= 7.2 KB each, one per call, logged to read_log.json)
+# Step 2: Read non-reference chunks sequentially (<= 7.2 KB each, one per call, logged to read_log.json)
 python3 /skills/*/scripts/litqa.py read 1
 
-# 3. Batch consistency/absence searches & inline arithmetic checks in 1–2 calls
-python3 /skills/*/scripts/litqa.py grep 'regex'
+# Step 3: Batch grep (-i/-E/-F supported), show ID[@seg], and inline arithmetic checks
+python3 /skills/*/scripts/litqa.py grep -i 'regex'
 python3 /skills/*/scripts/litqa.py show P4 --sents
 python3 -c 'print(round((12.4 - 8.0) / 8.0 * 100, 2))'
 
-# 4. Write draft(s) via heredoc + immediately verify via `final`
-cat > /app/work/litqa/ans_1.json <<'EOF'
-{ ... }
-EOF
+# Step 4: Write 1 question/turn to /app/work/litqa/ans_1.json..ans_N.json + run `final` immediately
 python3 /skills/*/scripts/litqa.py final
+
+# Independent verification of any existing result.json (checks contract, enums, claim & conflict quotes)
+python3 /skills/*/scripts/litqa.py check
 ```
 
-## 3. Input, Output & Documentation Map
+### Standalone Local CLI, Environment Variables & Module Reuse
+
+- **Custom paths**: `prep` accepts `--input <dir> --case <case.json> --work <work_dir> --out <out_dir>`; `final` and `check` accept `--work <work_dir> --out <out_dir>` (`check` also accepts `--result <path>`). Environment overrides: `LITQA_INPUT`, `LITQA_WORK`, `LITQA_OUT`:
+
+```bash
+python3 scripts/litqa.py prep --input examples/minimal --work /tmp/litqa_work --out /tmp/litqa_out
+python3 scripts/litqa.py check --work /tmp/litqa_work --result examples/minimal/result.example.json
+```
+- **Per-question patches (`patch_<qid>.json`)**: write `/app/work/litqa/patch_Q1.json` supporting `claims`, `replace_claims` (`{"Q1-C1": {"evidence": [...]}}`), `add_claims`, `delete_claims`, `status`, `answer`, `conditions`, `add_conditions`, `not_reported`, `add_not_reported`, `unanswered_parts`, `add_unanswered_parts`, `conflicts`, `add_conflicts`.
+- **Reusable evidence groups (`@group` & `P12:2`)**: place shared quotes in `/app/work/litqa/source_groups.json` as either `{"paragraph_id": "P5", "quote": "..."}` objects or `"P5:1"` sentence refs, and reference via `"refs": ["@group_name", "P4:1"]`.
+- **Reusing `scripts/guardrails.py` in other skills**: `scripts/guardrails.py` is standalone and importable in any Python 3.9+ QA/extraction/auditing skill:
+
+```python
+from scripts.guardrails import ground_quote_in_paragraph, extract_claim_numbers_zero_fp, read_json_strict
+hit = ground_quote_in_paragraph("mobility reached 1.4 \\times 10^-3 cm^2", "mobility reached 1.4 × 10⁻³ cm²")
+assert hit["matched"] and hit["verified"] == "verbatim"
+```
+
+## 4. Deliverables & Documentation Map (5 Atomic Deliverables)
 
 - **Inputs**: `/input/case.json` + optional referenced/companion `.json/.jsonl/.md/.txt/.csv/.tsv/.xml/.html/.tex/.docx/.pdf` under `/input/`.
-- **Deliverables**: `/app/output/result.json` (primary, clean multi-line `indent=1` JSON), `/app/answers.json` (legacy mirror), `/app/output/answers.md`, `/app/output/evidence_check.json`, `/app/output/evidence-links.csv`, `/app/output/verify_qa.py`.
-- **Specifications**: [`references/output-schema.md`](./references/output-schema.md) · [`references/output-schema.json`](./references/output-schema.json) · [`references/domain-rules.md`](./references/domain-rules.md) · [`references/gain_verification.md`](./references/gain_verification.md).
+- **5 Atomic Deliverables**:
+  1. `/app/output/result.json` — primary clean multi-line `indent=1` structured JSON (contract-adapted);
+  2. `/app/answers.json` — legacy contract mirror synchronized atomically with `result.json`;
+  3. `/app/output/answers.md` — human- and evaluator-readable Markdown report (Q&A, indented quotes, full dual-side conflict quotes, read/unread coverage, material warnings, verification summary);
+  4. `/app/output/evidence_check.json` — self-identifying verification ledger (`case_id`, `paper_id`, `status`, `elapsed_s`, `stats`, `problems`, `advisories`, `repairs`, `contract_errors`);
+  5. `/app/output/evidence-links.csv` — flat 12-column claim-to-quote traceability matrix with reconciled question `status`.
+- **Independent checker**: `python3 /skills/*/scripts/litqa.py check` (no stray `.py` files emitted into `/app/output/`).
+- **Specifications**: [`references/output-schema.md`](./references/output-schema.md) · [`references/output-schema.json`](./references/output-schema.json) · [`references/domain-rules.md`](./references/domain-rules.md) · [`references/gain_verification.md`](./references/gain_verification.md) · [`benchmarks/BENCHMARK.md`](./benchmarks/BENCHMARK.md).
 
-## 4. FAQ & Known Limitations
+## 5. Failure Handling & Troubleshooting
 
-- **Does deterministic verification prove semantic entailment?** No. `litqa.py` guarantees verbatim source grounding, numeric-boundary integrity, line-safe fuzzy snapping, sub-part presence, absence regex re-execution, placeholder absence, and 5-radar pre-screening, while semantic reasoning remains guided by `SKILL.md`.
-- **Are figures/images OCR'd?** No. This skill operates on supplied numbered text, tables, captions, and extractable companion text; it does not perform pixel-level figure OCR or online retrieval.
+| Signal / Condition | Meaning | Automated Handling & Next Action |
+|---|---|---|
+| `input_error` (0 paragraphs / corrupt `case.json`) | Unreadable or empty input | Writes honest `status: "input_error"` skeleton; never fabricates answers or citations |
+| `WARNING input_gap` | `paragraph_manifest` lists missing IDs or unreadable companion | Logged in `coverage.material_warnings` & `uncertainties`; cite available paragraphs and list affected parts in `unanswered_parts[]` |
+| `QUOTE` / `NUMBER` / `FAILED` | Unverified quote or reported number absent from attached quote | `final` prints exact offending `claim_id` + 1-line verbatim source hint; repair via `ans_k.json` or `patch_<qid>.json` (`<= 2` loops) |
+| `POLARITY` / `MATH` | Directional verb contradicts numeric transition (`A -> B`) or inline formula mismatches RHS | Blocks `DONE` before delivery; re-verify direction/values via `show ID` / `python3 -c` and patch |
+| `CITE_PARITY` / `UNANSWERED_SYNC` / `NOEVIDENCE` | Prose cites `P#` absent from `claims[].evidence[]`, `partial` `not_reported` missing from `unanswered_parts[]`, or empty `evidence[]` | Blocks `DONE` with pinpoint `qid`/`claim_id`; attach verbatim quote or itemize missing part |
+| `PLACEHOLDER` | Draft contains `TODO`/`TBD`/`placeholder` outside verbatim quotes | Hard-blocked before `DONE`; replace with verified content or explicit `not_reported` |
+| `[PACE] BLOCK` (`t >= 420s` & 0 drafts) | Read budget risk on long papers | Redirects agent from further `read` calls to drafting `ans_1.json` immediately (`--force` available) |
+| `GUARD: monotonic_guard_preserved` | Later draft has JSON errors or fewer drafted questions than `best_checkpoint` | Preserves prior cleaner `/app/output/result.json` intact while reporting exact `DRAFT` errors |
+
+## 6. Transferable Engineering Lessons
+
+1. **Defend universal 8 KB tool-output pruners from Step 1**: keep `SKILL.md <= 7.0 KB`, stream chunks `<= 7.2 KB`, and middle-trim low-priority digest tables first so radars, chunk maps, and pacing hints are never silently truncated.
+2. **Prevent 16k output-token crashes by construction**: enforce 1-question/turn drafting with immediate per-question `final` assembly and concise verbatim quotes covering every reported number instead of monolithic single-turn JSON generation.
+3. **Separate deterministic provenance from LLM semantics**: let stdlib Python handle indexing, verbatim snapping, numeric boundary checks, polarity/math checks, and tamper-proof coverage logging while reserving LLM context for scientific judgment.
+4. **Guard against check-induced false positives**: mask structural indices (`Table 1`/`表2`/`[12]`) and chemical formulas (`Na2SO4`), isolate fuzzy snapping within single lines so table rows never bleed, and keep specialized radars silent (0 bytes) when clean.
+
+## 7. FAQ & Known Limitations
+
+- **Does deterministic verification prove semantic entailment?** No. `litqa.py` guarantees verbatim source grounding, numeric-boundary integrity, line-safe fuzzy snapping, directional/inline-math consistency, sub-part presence, absence regex re-execution, and radar pre-screening; semantic synthesis remains guided by `SKILL.md`.
+- **Are figures/images OCR'd?** No. This skill operates on supplied numbered text, tables, captions, and extractable companion text; it does not perform pixel-level figure OCR or live web retrieval.
 - **Are `examples/minimal/` or `benchmarks/` official scores?** No. Both use synthetic local inputs to verify interfaces and deterministic guardrails; official evaluation happens strictly on hidden platform cases.

@@ -3,7 +3,7 @@
   "paper_id": "SYNTH-2026-GOPA-001",
   "material_version": "synthetic-demo-v1",
   "title": "Graphene Oxide Interfacial Nanochannels in Polyamide Nanofiltration Membranes (Synthetic Demo Paper)",
-  "task_instruction": "仅依据本合成示例论文段落逐题回答，保留数值、单位、条件与出处，演示 literature-qa v5.0.3 接口（非正式评测案例）。",
+  "task_instruction": "仅依据本合成示例论文段落逐题回答，保留数值、单位、条件与出处，演示 literature-qa v5.1.2 接口（非正式评测案例）。",
   "paragraph_manifest": ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"],
   "questions": [
     {
